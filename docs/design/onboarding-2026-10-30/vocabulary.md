@@ -29,6 +29,24 @@ Podgląd używa wspólnych klas bez ich redefiniowania. Lokalny layout ma własn
 geometrię kontenera i paneli, wyrażoną przez istniejącą skalę odstępów.
 Nie powstał nowy prymityw ani wariant w produkcyjnym systemie.
 
+## Kompozycja po korekcie wizualnej (2026-10-31)
+
+Te same tokeny i klasy `ui-*`; zmieniła się tylko lokalna kompozycja w `preview.css`.
+
+- Pasek prototypu: przerywana linia i `ui-tag` „Prototyp”, przełącznik ekranów stoi na
+  tej linii. Wyraźnie poza aplikacją, bez własnego tła.
+- Pierwszy start: jedna karta (`--surface`, `--line2`) na papierze, stała stopka akcji,
+  trzy kroki jako cienkie linie z numerem. Krok 1 pokazuje te same przykładowe liczby co
+  pulpit w `ui-facts`; krok 2 dzieli źródła na „Na tym komputerze” i „Połączenia
+  sieciowe · opcjonalne”, każde z `ui-tag` miejsca; zaznaczony wiersz ma `--accent-soft`.
+  Krok 3 wymienia te same nazwane etapy, które potem pokazuje pasek stanu.
+- Pulpit: nawigacja na `--band` (aktywna pozycja w stylu wciśniętym), subskrypcje na
+  papierze, Przegląd na jaśniejszym arkuszu (`--surface`), jak `ui-workspace`.
+  Sterowanie panelem stoi w jego nagłówku; ukryty panel zostawia podpisany uchwyt.
+- Ostrzeżenie o chmurze: krótka linia z kropką `--warn` na `--warn-soft`, pod faktami.
+- Okna szczegółów dopasowują się do treści (do 560 px); listy etapów i przyczyn
+  dzielone przerywaną linią.
+
 `preview/tokens-offline.css` jest kopią `src/web/tokens.css` z punktu odniesienia,
 z usuniętą linią `@import` Google Fonts. To techniczna kopia dla podglądu offline,
 nie nowy zestaw tokenów. `ui.css` pozostaje referencją do pliku źródłowego.

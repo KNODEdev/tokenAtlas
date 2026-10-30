@@ -11,21 +11,21 @@
   <script src="preview.js" defer></script>
 </head>
 <body class="onboarding-preview">
-  <header class="preview-toolbar ui-toolbar" aria-label="Sterowanie prototypem">
-    <strong>Podgląd zmian</strong>
-    <span class="preview-muted">Dane przykładowe · symulacja</span>
-    <div class="ui-spacer"></div>
-    <div class="ui-choice" aria-label="Ekrany podglądu">
+  <header class="preview-toolbar" aria-label="Sterowanie prototypem">
+    <span class="ui-tag">Prototyp</span>
+    <span class="preview-toolbar-note">Dane przykładowe · praca symulowana</span>
+    <div class="ui-choice" role="group" aria-label="Ekrany podglądu">
       <button data-view="welcome" aria-pressed="true">Pierwszy start</button>
       <button data-view="dashboard" aria-pressed="false">Pulpit</button>
       <button data-view="compare" aria-pressed="false">Co się zmieni</button>
     </div>
-    <a class="ui-button" href="http://127.0.0.1:7331" target="_blank" rel="noopener noreferrer">Obecna aplikacja ↗</a>
+    <div class="ui-spacer"></div>
+    <a class="ui-link-button" href="http://127.0.0.1:7331" target="_blank" rel="noopener noreferrer">Obecna aplikacja ↗</a>
     <button class="ui-button" id="theme-toggle" data-action="theme">Ciemny motyw</button>
   </header>
   <main id="preview-root"></main>
   <dialog id="detail-dialog" aria-labelledby="detail-title">
-    <div class="ui-toolbar">
+    <div class="preview-dialog-head">
       <h2 id="detail-title"></h2>
       <div class="ui-spacer"></div>
       <button class="ui-button" data-action="close-dialog" autofocus>Zamknij</button>
