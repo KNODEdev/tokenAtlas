@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="pl" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>tokenAtlas · propozycja pierwszego startu</title>
+  <link rel="stylesheet" href="tokens-offline.css">
+  <link rel="stylesheet" href="../../../../src/web/components/ui.css">
+  <link rel="stylesheet" href="preview.css">
+  <script src="preview.js" defer></script>
+</head>
+<body class="onboarding-preview">
+  <header class="preview-toolbar ui-toolbar" aria-label="Sterowanie prototypem">
+    <strong>Podgląd zmian</strong>
+    <span class="preview-muted">Dane przykładowe · symulacja</span>
+    <div class="ui-spacer"></div>
+    <div class="ui-choice" aria-label="Ekrany podglądu">
+      <button data-view="welcome" aria-pressed="true">Pierwszy start</button>
+      <button data-view="dashboard" aria-pressed="false">Pulpit</button>
+      <button data-view="compare" aria-pressed="false">Co się zmieni</button>
+    </div>
+    <a class="ui-button" href="http://127.0.0.1:7331" target="_blank" rel="noopener noreferrer">Obecna aplikacja ↗</a>
+    <button class="ui-button" id="theme-toggle" data-action="theme">Ciemny motyw</button>
+  </header>
+  <main id="preview-root"></main>
+  <dialog id="detail-dialog" aria-labelledby="detail-title">
+    <div class="ui-toolbar">
+      <h2 id="detail-title"></h2>
+      <div class="ui-spacer"></div>
+      <button class="ui-button" data-action="close-dialog" autofocus>Zamknij</button>
+    </div>
+    <div id="detail-content"></div>
+  </dialog>
+  <noscript>Podgląd wymaga JavaScript. Plan zmian jest dostępny w pliku README.md w folderze nadrzędnym.</noscript>
+</body>
+</html>
