@@ -1,3 +1,4 @@
+import { bumpMetricDependencyDays } from "./metric-report-dependencies";
 import type { Database } from "./sqlite";
 import type { FirstTokenAdapter, FirstTokenTurn } from "../providers/first-token/types";
 
@@ -76,6 +77,7 @@ export function replaceFirstTokenFile(db: Database, provider: string, owner: str
       }
       if (JSON.stringify(previous && TURN_COLUMNS.split(",").map(c => previous[c as keyof StoredTurn])) ===
         JSON.stringify(canonical && TURN_COLUMNS.split(",").map(c => canonical[c as keyof StoredTurn]))) continue;
+      bumpMetricDependencyDays(db,"response_time_hours",[previous?.ts,canonical?.ts].filter((at):at is string=>!!at));
       contribution(db, previous, -1);
       db.query("DELETE FROM response_time_turns WHERE provider=? AND turn_id=?").run(provider, id);
       if (canonical) {

@@ -82,6 +82,7 @@ import { ContextBar, PageTabs } from "./components/PageNavigation";
 import { OnboardingGate } from "./components/OnboardingGate";
 import { AccessChoices, ExperienceControls, OverviewTour } from "./components/Onboarding";
 import { BasicOverview } from "./screens/BasicOverview";
+import { MetricReportHistoryEntry, metricReportScopes } from "./components/MetricReports";
 import { useRollingOverviewRange } from "./lib/use-rolling-overview-range";
 import { onboardingApi, readNavCollapsed, saveNavCollapsed, selectedRailMode } from "./lib/onboarding";
 import type { OnboardingAccess, OnboardingPreferences, OnboardingState } from "../shared/onboarding";
@@ -917,6 +918,7 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
               : !accountReady || awaitingCapabilities ? t("Loading subscription details", "Wczytywanie danych subskrypcji")
               : t("Loading subscription history and charts", "Wczytywanie historii i wykresów subskrypcji")} />
           {basicOverview && <BasicOverview account={account} cards={rosterCards} busy={syncBusy || bootstrapping}
+            paused={onboarding.background.paused || onboarding.background.pausing} onCapacity={() => goto("capacity")} onSpeed={() => goto("speed")}
             cycle={chosen && !chosen.isActive ? chosen : null} window={selectedRailWindow}
             range={isAll ? rollingBasicRange
               : selectedRailWindow?.startIso && selectedRailWindow.resetIso ? { from: selectedRailWindow.startIso, until: selectedRailWindow.resetIso }
@@ -1030,6 +1032,9 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
           {screenProps && screen === "models" && <Models {...screenProps} />}
           {screenProps && screen === "model-traffic" && <Models {...screenProps} view="trends" />}
           {screenProps && screen === "model-cost" && <Models {...screenProps} view="cost" />}
+          {screenProps && (screen === "speed" || screen === "capacity") && <MetricReportHistoryEntry key={`${screen}:${account}`}
+            scopes={metricReportScopes(rosterCards, account)} paused={onboarding.background.paused || onboarding.background.pausing}
+            metric={screen === "capacity" ? "capacity" : "throughput"} onCapacity={() => goto("capacity")} onSpeed={() => goto("speed")} />}
           {screenProps && screen === "speed" && <Speed {...screenProps} cards={rosterCards} />}
           {screenProps && screen === "capacity" && <Capacity {...screenProps} cards={rosterCards} />}
           {screenProps && (screen === "periods" || screen === "plans" || screen === "shares") && <Value {...screenProps} view={screen} cards={rosterCards} />}

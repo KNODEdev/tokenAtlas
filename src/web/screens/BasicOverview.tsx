@@ -10,10 +10,12 @@ import { windowProjectsForScope } from "../lib/window-projects";
 import { compact, dayTime, pct, usd } from "../lib/format";
 import { ProjectWindowChart, projectColors } from "../components/WindowProjects";
 import { EmptyState, ErrorState, GhostButton, HelpDot, LoadingCard, Table, Td, Th } from "../components/ui";
+import { MetricReportSummary, metricReportScopes } from "../components/MetricReports";
 
-export function BasicOverview({ account, cards, range, window, cycle, busy, onSources, onProjects, onUsage, onFull }: {
+export function BasicOverview({ account, cards, range, window, cycle, busy, paused = false, onSources, onProjects, onUsage, onFull, onCapacity, onSpeed }: {
   account: string; cards: RosterCard[]; range: { from: string; until: string } | null;
   window: RailWindow | null; cycle: CycleView | null; busy: boolean;
+  paused?: boolean; onCapacity: () => void; onSpeed: () => void;
   onSources: () => void; onProjects: () => void; onUsage: () => void; onFull: () => void;
 }) {
   const { t } = useI18n();
@@ -50,6 +52,7 @@ export function BasicOverview({ account, cards, range, window, cycle, busy, onSo
           </div>;
         })}</div>}
     </section>
+    <MetricReportSummary scopes={metricReportScopes(cards, account)} paused={paused} onCapacity={onCapacity} onSpeed={onSpeed} />
     <section className="basic-section" data-tour="usage"><div className="basic-section-head"><h2>{t("Usage over time", "Zużycie w czasie")}</h2>
       <HelpDot label={t("History coverage", "Kompletność historii")}>{t("Recorded history only. A missing source or cloud import can leave this view incomplete.", "Tylko zapisana historia. Brak źródła lub importu z chmury może oznaczać niepełny obraz.")}</HelpDot>
       <GhostButton onClick={onUsage}>{t("Usage details", "Szczegóły zużycia")}</GhostButton></div>

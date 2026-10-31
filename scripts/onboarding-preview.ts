@@ -26,6 +26,7 @@ const READS = new Set([
   "/api/codex-capacity", "/api/codex-capacity-range", "/api/model-capacity", "/api/model-usage-share",
   "/api/manual-capacity", "/api/window-end-overrides", "/api/codex-pricing", "/api/codex-ledger-settings",
   "/api/source-health", "/api/conversation-course", "/api/analysis/rebuild", "/api/setup/cloud-sessions",
+  "/api/metric-report", "/api/metric-reports",
 ]);
 const ONBOARDING = new Set(["/api/onboarding", "/api/onboarding/preferences", "/api/onboarding/background"]);
 const STATIC_TYPES = new Set([".html", ".js", ".css", ".woff2", ".woff", ".ttf", ".svg", ".png", ".ico", ".webp", ".jpg"]);
@@ -47,7 +48,7 @@ function staticRoot(input: string): string {
   return root;
 }
 
-export async function startOnboardingComparison(options: { candidate: string; main: string; ready?: boolean }) {
+export async function startOnboardingComparison(options: { candidate: string; main: string; ready?: boolean; metrics?: boolean }) {
   const candidate = staticRoot(options.candidate), main = staticRoot(options.main);
   const fontRoot = fs.realpathSync(path.join(repo, "src", "web", "fonts"));
   const sharedFonts = new Map(SHARED_FONTS.map(name => {
@@ -58,7 +59,7 @@ export async function startOnboardingComparison(options: { candidate: string; ma
   fs.mkdirSync(path.join(COMPARISON_ROOT, "runtime"), { recursive: true });
   const runtime = fs.mkdtempSync(path.join(COMPARISON_ROOT, "runtime", "session-"));
   let fixture: Awaited<ReturnType<typeof createOnboardingPreviewFixture>>;
-  try { fixture = await createOnboardingPreviewFixture(runtime); }
+  try { fixture = await createOnboardingPreviewFixture(runtime, { metrics: options.metrics }); }
   catch (error) { fs.rmSync(runtime, { recursive: true, force: true }); throw error; }
   const servers: ReturnType<typeof Bun.serve>[] = [];
   const manifestFile = path.join(runtime, "manifest.json");
@@ -94,6 +95,7 @@ export async function startOnboardingComparison(options: { candidate: string; ma
         return fixture.setup();
       }
       if (variant === "candidate" && fixture.onboarding().required) return jsonError(403, "Confirm access before viewing prepared test data");
+      if (["/api/metric-report", "/api/metric-reports"].includes(url.pathname)) return fixture.stateApi(req);
       const response = await fixture.readApi(req);
       response.headers.set("X-TokenAtlas-Synthetic", "1");
       return response;
@@ -111,8 +113,8 @@ export async function startOnboardingComparison(options: { candidate: string; ma
     const headers = { "Cache-Control": "no-store", "X-TokenAtlas-Synthetic": "1",
       "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'" };
     if (file.endsWith(".html")) {
-      const title = variant === "main" ? "MAIN · dane testowe" : "ONBOARDING · dane testowe";
-      const banner = `<aside style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;background:#332c20;color:#fff6df;padding:3px 10px;font:11px sans-serif;pointer-events:auto;border-radius:4px 4px 0 0" aria-label="Comparison test data">${title} · 2 konta / 30 zdarzeń · wspólne lokalne fonty · <a style="color:inherit" href="/__preview/info" target="_blank">fixture</a>${variant === "candidate" ? ' · <button style="font:inherit" onclick="fetch(\'/__preview/replay\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:\'{}\'}).then(()=>location.reload())">Pierwszy start od nowa</button>' : ""}</aside>`;
+      const title = variant === "main" ? "MAIN · dane testowe" : options.metrics ? "STATYSTYKI · dane testowe" : "ONBOARDING · dane testowe";
+      const banner = `<aside style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;background:#332c20;color:#fff6df;padding:3px 10px;font:11px sans-serif;pointer-events:auto;border-radius:4px 4px 0 0" aria-label="Comparison test data">${title} · ${fixture.counts.accounts} konta / ${fixture.counts.events} zdarzeń · wspólne lokalne fonty · <a style="color:inherit" href="/__preview/info" target="_blank">fixture</a>${variant === "candidate" ? ' · <button style="font:inherit" onclick="fetch(\'/__preview/replay\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:\'{}\'}).then(()=>location.reload())">Pierwszy start od nowa</button>' : ""}</aside>`;
       const html = fs.readFileSync(file, "utf8").replace("</body>", `${banner}</body>`)
         .replace("</head>", `<link rel="stylesheet" href="${FONT_PREFIX}fonts.css"></head>`)
         .replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
@@ -126,7 +128,7 @@ export async function startOnboardingComparison(options: { candidate: string; ma
     for (const [variant, root] of [["candidate", candidate], ["main", main]] as const)
       servers.push(Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: requestHandler(variant, root) }));
     const manifest = { synthetic: true, candidate: `http://127.0.0.1:${servers[0]!.port}`, main: `http://127.0.0.1:${servers[1]!.port}`,
-      fixtureTime: fixture.fixtureTime, counts: fixture.counts, database: fixture.database, runtime, static: { candidate, main },
+      fixtureTime: fixture.fixtureTime, counts: fixture.counts, database: fixture.database, runtime, metricPackage: fixture.metricPackage, static: { candidate, main },
       sharedFonts: { stylesheet: FONT_PREFIX + "fonts.css", source: fontRoot, assets: SHARED_FONTS,
         sameForBothSides: true, compiledAssetsUnchanged: true, reason: "Keep IBM Plex typography identical without external font requests" },
       externalProviders: false, backgroundWorkers: 0, writes: ["consent", "preferences", "pause", "fixture confirmation", "replay"],

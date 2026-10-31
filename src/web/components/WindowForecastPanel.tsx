@@ -31,7 +31,7 @@ export function BudgetCard({ units, usedPercent, typicalEnd, linearEnd, active, 
   units: BudgetUnit[]; usedPercent: number; typicalEnd: number | null; linearEnd: number | null; active: boolean; foot?: ReactNode;
 }) {
   const { t } = useI18n();
-  const capPercent = (u: BudgetUnit) => u.cap != null && u.rate != null && u.rate > 0 ? (u.cap / u.rate) * 100 : null;
+  const capPercent = (u: BudgetUnit) => u.cap != null && u.rate != null && u.rate > 0 ? u.cap / u.rate : null;
   const scale = Math.min(250, Math.max(100, typicalEnd ?? 0, linearEnd ?? 0, ...units.map((u) => capPercent(u) ?? 0)) * 1.04);
   const at = (p: number) => `${(Math.max(0, p) / scale) * 100}%`;
   const amount = (u: BudgetUnit, percent: number | null) => u.rate == null || percent == null ? "—"

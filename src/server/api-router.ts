@@ -1,3 +1,4 @@
+import { handleMetricReports } from "./metric-report-read";
 import { contextAccess, contextHistoryAccess, handleOnboarding } from "./onboarding";
 import { initializeOnboarding, readOnboarding } from "../config/onboarding";
 import { EXCEPTION_VIEWS, createDataRead } from "./data-read";
@@ -518,6 +519,7 @@ export function createFetchHandler(ctx: AppContext) {
     const setupRoute = url.pathname === "/api/setup" || url.pathname.startsWith("/api/setup/") || url.pathname === "/api/source-folders";
     if (onboarding?.required && url.pathname.startsWith("/api/") && !setupRoute)
       return Response.json({ error: "Confirm access before starting. / Najpierw potwierdź dostęp.", code: "access_required" }, { status: 403 });
+    if (["/api/metric-report", "/api/metric-reports"].includes(url.pathname) && req.method === "GET") return handleMetricReports(ctx, url);
     const scope = (url.pathname === "/api/claude-login" || url.pathname === "/api/account-state" && req.method === "POST") ? "accountLimits"
       : url.pathname === "/api/setup/cloud-sessions" && req.method === "POST" ? "cloudHistory"
       : ["/api/sync", "/api/analysis/rebuild", "/api/projects/remap", "/api/repo-history", "/api/setup/archive-move"].includes(url.pathname) && req.method !== "GET" ? "localHistory" : null;

@@ -1,6 +1,7 @@
+import { bumpMetricDependencyRange } from "./metric-report-dependencies";
 import type { Database } from "bun:sqlite";
 import { normEraKey, normEraVendor } from "../server/eras";
-import { closedAfter, effectiveDatedPeriods, periodInstant, periodSubjectKey, planPeriodsShape, validatePeriods, type DatedPeriod, type PeriodReading } from "../server/account-periods";
+import { closedAfter, effectiveDatedPeriods, periodInstant, periodSubjectKey, planPeriodsShape, planPeriodIndex, validatePeriods, type DatedPeriod, type PeriodReading } from "../server/account-periods";
 import { markLimitWindowsDirty } from "./limit-windows";
 import { markWindowUsageDirty } from "./window-usage";
 import { BILLING_BEGINNING, markBillingPeriodsChanged } from "./billing-cycles";
@@ -46,6 +47,7 @@ function accountPeriodsChanged(sqlite: Database, before: readonly DatedPeriod[],
       const oldOwner = owner(oldRows, from), newOwner = owner(newRows, from);
       if (oldOwner === newOwner) continue;
       const accounts = [...new Set([oldOwner, newOwner].filter((a): a is string => a !== null))];
+      for(const account of accounts)bumpMetricDependencyRange(sqlite,normEraVendor(all[0]!.provider),account,from,Number.isFinite(until)?until:null);
       // Readings in this interval now belong to the other account: both registers resume from its start.
       for (const account of accounts) markLimitWindowsDirty(sqlite, normEraVendor(all[0]!.provider), account, from);
       // Traffic of this interval changes owner: the sums of both accounts' windows over it, no repricing.
@@ -95,6 +97,11 @@ function planPeriodsChanged(sqlite: Database, before: readonly DatedPeriod[], af
     const was = new Set(rows(before).map(billingShape)), is = new Set(rows(after).map(billingShape));
     const changed = [...rows(before).filter(p => !is.has(billingShape(p))), ...rows(after).filter(p => !was.has(billingShape(p)))];
     if (!changed.length) continue;
+    const previousIndex=planPeriodIndex(rows(before)),nextIndex=planPeriodIndex(rows(after));
+    const effective=[...(previousIndex?.periodsOf(provider,account)??[]),...(nextIndex?.periodsOf(provider,account)??[])];
+    const boundaries=[...new Set(effective.flatMap(p=>[periodInstant(p.from,"from"),p.until===null?Infinity:periodInstant(p.until,"until")]))].sort((a,b)=>a-b);
+    const meaning=(index:typeof previousIndex,at:number)=>{const result=index?.resolve(provider,account,new Date(at).toISOString());return JSON.stringify([result?.value??null,result?.period?.amountMinor??null,result?.period?.currency??null,result?.period?.anchor??null,result?.period?.cycleMonths??null]);};
+    for(let i=0;i<boundaries.length-1;i++){const start=boundaries[i]!,stop=boundaries[i+1]!;if(meaning(previousIndex,start)!==meaning(nextIndex,start))bumpMetricDependencyRange(sqlite,provider,account,start,Number.isFinite(stop)?stop:null);}
     const from = Math.min(...changed.flatMap(p => [periodInstant(p.from, "from"), ...(p.anchor ? [periodInstant(p.anchor, "anchor")] : [])]));
     markBillingPeriodsChanged(sqlite, provider, account, Number.isFinite(from) ? from : BILLING_BEGINNING);
   }

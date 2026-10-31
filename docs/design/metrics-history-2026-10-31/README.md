@@ -1,6 +1,7 @@
 # Pojemność za cenę, szybkość i zmiany w czasie
 
-Status: plan wdrożenia, 2026-10-31. Nie jest deklaracją gotowej implementacji.
+Status: plan przyjęty do realizacji, 2026-10-31. Implementacja na osobnych gałęziach;
+zakres, uruchomienie i weryfikacja: [implementation.md](implementation.md).
 Zlecenie: te same trzy najważniejsze statystyki w aplikacji i na stronie,
 z zachowaniem historii pozwalającej później sprawdzić opublikowane wyniki.
 

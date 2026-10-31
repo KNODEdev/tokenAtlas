@@ -98,8 +98,9 @@ import path from "node:path";
 // 2026-10-31: owner approved implementing the separate-branch onboarding preview: a consent gate,
 // Basic/Full mode, explicit rail controls and optional tour. Full analyses retain their renderer.
 // tokens.css now loads the same licensed Plex family locally before any network consent.
+// 2026-10-31: owner approved the shared metrics strip and report-history entries on separate comparison branches.
 const baseline = [
-  ["src/web/App.tsx", "3c8f8ec5f674822a357852451c2de9d14df55301"],
+  ["src/web/App.tsx", "33d37db1be41ec2019511fcc549106a4803ba2a8"],
   ["src/web/main.tsx", "70d74c18d6c784da3aca991d787a36348bc8efc0"],
   ["src/web/components/AppHeader.tsx", "45ebafbcd646a4711896241c81328b370150a290"],
   ["src/web/components/VendorOverview.tsx", "54945167afb87db2c69e6bebe96802bab272e56d"],
