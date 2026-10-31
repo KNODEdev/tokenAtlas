@@ -53,4 +53,5 @@ export interface SyncCoordinatorOptions {
     progress: (phase: "attribution" | "projects") => void,
   ) => void;
   now?: () => string;
+  canContinue?: () => boolean;
 }

@@ -409,6 +409,7 @@ function SubscriptionCard({
           {card.paceRatio != null ? `${card.paceRatio.toFixed(2)}×` : "—"}
         </span>
       </div>
+      {(noGauge || !hasData) && <span className="sub-card-compact-note">{noGauge ? t("API equivalent", "Ekwiwalent API") : card.emptyReason ?? t("No reading", "Brak odczytu")}</span>}
       {!noGauge && <Meter used={used} elapsed={elapsed} color={card.spent ? "var(--crit)" : providerColor(card.vendor)} dim={stale} />}
       <div className="sub-card-row is-meta">
         {!noGauge ? <span>{t("reset", "reset")} <ResetTime hours={card.remainingHours} /></span> : <span />}

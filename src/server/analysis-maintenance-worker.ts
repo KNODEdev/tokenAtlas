@@ -1,3 +1,8 @@
+import path from "node:path";
+import { cloudProfiles } from "../sync/claude-cloud-sync";
+import { toArchivePhysicalPath } from "../config/paths";
+import { fxRatesInFlight, settleFxRates } from "./fx-rates";
+import { accessAllowed } from "../config/onboarding";
 import { parentPort, workerData } from "node:worker_threads";
 import { Database } from "../db/sqlite";
 import { rateCardsFileReader } from "./rate-cards-file";
@@ -35,18 +40,30 @@ const progress = new ProgressRegistry(progressDirectory(options.dbPath));
 const backlog = new BacklogProgress(progress);
 db.exec("PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA mmap_size=268435456; PRAGMA temp_store=MEMORY");
 const lease = new WriteLease(db, "background");
-const firstTokenReader = new NativeFirstTokenReader(() => parentPort!.postMessage({ type: "first-token-ready" }));
+const firstTokenReader = new NativeFirstTokenReader(() => parentPort!.postMessage({ type: "first-token-ready", inFlight: firstTokenReader.running }));
 parentPort!.on("message", (message: { config: CurrentConfig; firstTokenOnly?: boolean; journal?: JournalDeliveryTarget | null; answers?: WindowAnswer[] } | { close: true }) => {
   if ("close" in message) { void firstTokenReader.close().finally(() => { db.close(); parentPort!.close(); }); return; }
   try {
+    if (!accessAllowed(options.dbPath)) {
+      parentPort!.postMessage({ catchUpNeeded: false, errors: {} } satisfies AnalysisMaintenanceResult); return;
+    }
+    const cloudRoots = accessAllowed(options.dbPath, "cloudHistory") ? cloudProfiles(options.dbPath).map(profile => path.resolve(profile.archiveDir)) : [];
+    const canReadSource = (file: string) => accessAllowed(options.dbPath, "localHistory") || accessAllowed(options.dbPath, "cloudHistory") && cloudRoots.some(root => {
+      const relative = path.relative(root, toArchivePhysicalPath(file));
+      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    });
     const rates = readRateCards();
     const writing = lease.tryAcquire();
     let result: AnalysisMaintenanceResult;
     try {
       result = runBackgroundTurn({ db, config: message.config, rates, journal: message.journal ?? null, answers: message.answers ?? [],
         firstTokenReader, firstTokenOnly: message.firstTokenOnly, turnMs,
-        canWrite: () => writing && lease.mayContinue(), holdsWriter: () => writing && lease.held, progress, backlog });
+        canWrite: () => writing && lease.mayContinue() && accessAllowed(options.dbPath),
+        canReadSource, verifyLocalArchive: accessAllowed(options.dbPath, "localHistory"),
+        canRun: () => accessAllowed(options.dbPath), networkPrices: () => accessAllowed(options.dbPath, "prices"), holdsWriter: () => writing && lease.held, progress, backlog });
     } finally { if (lease.held) lease.release(); }
+    result.networkInFlight = fxRatesInFlight(); result.nativeInFlight = firstTokenReader.running;
+    if (result.networkInFlight) void settleFxRates().then(() => parentPort!.postMessage({ type: "network-idle" }));
     parentPort!.postMessage(result satisfies AnalysisMaintenanceResult);
   } catch (error) {
     parentPort!.postMessage({ catchUpNeeded: false, errors: { turn: error instanceof Error ? error.message : String(error) } } satisfies AnalysisMaintenanceResult);

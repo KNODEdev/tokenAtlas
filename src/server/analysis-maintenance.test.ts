@@ -129,3 +129,29 @@ test("the worker resumes period backlogs, observes sync guards and reports decla
     expect(diagnostics.filter(line => !/^\[tokenAtlas sqlite\] (?:read|write) transaction held \d+\.\d s on (?:main|worker \d+)(?: \([^\r\n]*\))?: at .+$/.test(line))).toEqual([]);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
+
+
+test("pause waits for outstanding network and native units and starts no follow-up turn", async () => {
+  class FakeWorker extends EventEmitter {
+    work = 0;
+    unref() {} ref() {}
+    postMessage(message: { close?: boolean }) {
+      if (message.close) queueMicrotask(() => this.emit("exit", 0)); else this.work++;
+    }
+  }
+  const worker = new FakeWorker();
+  let allowed = true;
+  const maintenance = startAnalysisMaintenance(":memory:", () => ({subscriptions:[],sources:[]}), () => allowed,
+    () => {}, {createWorker:()=>worker as unknown as Worker});
+  try {
+    maintenance.update(); allowed = false;
+    worker.emit("message", {catchUpNeeded:true,errors:{},networkInFlight:true,nativeInFlight:true});
+    await maintenance.waitForIdle();
+    maintenance.update(); expect(worker.work).toBe(1); expect(maintenance.running).toBe(true);
+    worker.emit("message", {type:"network-idle"}); expect(maintenance.running).toBe(true);
+    worker.emit("message", {type:"first-token-ready",inFlight:false}); expect(maintenance.running).toBe(false);
+    expect(worker.work).toBe(1);
+    allowed = true; maintenance.update(); expect(worker.work).toBe(2);
+    worker.emit("message", {catchUpNeeded:false,errors:{}});
+  } finally { await maintenance.close(); }
+});

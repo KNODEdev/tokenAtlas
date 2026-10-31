@@ -1,3 +1,4 @@
+import { contextAccess } from "./onboarding";
 import { isCodexWindowMinutes } from "../shared/codex-counters";
 import { codexProbeAdapter } from "../providers/adapters/codex";
 import { claudeProbeAdapter } from "../providers/adapters/claude";
@@ -458,7 +459,7 @@ function readRoster(ctx: AppContext, url: URL): Response {
   // probe finds workers, and it exists on one machine.
   const geminiDeclared = distinctSubscriptions(ctx).filter((entry) => entry.vendor === "gemini");
   if (geminiDeclared.length > 0) {
-    const poolById = new Map(loadPool().map((acc) => [acc.id.toLowerCase(), acc]));
+    const poolById = new Map((contextAccess(ctx, "accountLimits") ? loadPool() : []).map((acc) => [acc.id.toLowerCase(), acc]));
     const states = latestGeminiState(ctx.sqlite);
     const byId = new Map(states.map((st) => [st.account.toLowerCase(), st]));
     const collisions = fingerprintCollisions(

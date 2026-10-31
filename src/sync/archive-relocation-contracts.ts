@@ -81,6 +81,7 @@ export interface ArchiveRelocationState {
 }
 
 export interface ArchiveRelocationStepOptions {
+  canContinue?: () => boolean;
   /** Caller-owned local directory outside both archive roots. */
   stateDirectory: string;
   maxFiles?: number;

@@ -664,6 +664,7 @@ export function GhostButton({
   emphasis = false,
   "aria-expanded": expanded,
   "aria-controls": controls,
+  "aria-label": ariaLabel,
 }: {
   children: ReactNode;
   onClick?: () => void;
@@ -673,6 +674,7 @@ export function GhostButton({
   emphasis?: boolean;
   "aria-expanded"?: boolean;
   "aria-controls"?: string;
+  "aria-label"?: string;
 }) {
   return (
     <button
@@ -682,6 +684,7 @@ export function GhostButton({
       disabled={disabled}
       aria-expanded={expanded}
       aria-controls={controls}
+      aria-label={ariaLabel}
       className={emphasis ? "ui-button is-primary" : "ui-button"}
     >
       {children}

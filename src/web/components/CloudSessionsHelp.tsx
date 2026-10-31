@@ -5,9 +5,10 @@ import { AccountPeriodDrawer } from "./AccountPeriodDrawer";
 import { GhostButton } from "./ui";
 import "./CloudSessionsHelp.css";
 
-export function CloudSessionsHelpContent({ problems = [] }: { problems?: readonly string[] }) {
+export function CloudSessionsHelpContent({ problems = [], profile }: { problems?: readonly string[]; profile?: string | null }) {
   const { t } = useI18n();
   return <>
+    {profile && <section><h3>{t("Affected profile", "Profil, którego dotyczy problem")}</h3><p>{profile}</p></section>}
     <section><h3>{t("Access", "Dostęp")}</h3>
     <p>{t("Importing Claude Code cloud history requires a valid sign-in and a trusted-device credential for the same local Claude profile. Signing in to the website alone does not provide that credential to the CLI.",
       "Import historii Claude Code z chmury wymaga aktualnego logowania i poświadczenia zaufanego urządzenia dla tego samego lokalnego profilu Claude. Samo zalogowanie do strony nie przekazuje tego poświadczenia do CLI.")}</p>
@@ -32,20 +33,20 @@ export function CloudSessionsHelpContent({ problems = [] }: { problems?: readonl
   </>;
 }
 
-export function CloudSessionsHelp({ problems = [] }: { problems?: readonly string[] }) {
+export function CloudSessionsHelp({ problems = [], profile }: { problems?: readonly string[]; profile?: string | null }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const returnFocus = useRef<HTMLElement | null>(null);
   const trigger = useRef<HTMLSpanElement>(null);
   return <>
     <span ref={trigger}><GhostButton onClick={() => { returnFocus.current = trigger.current?.querySelector("button") ?? null; setOpen(true); }}>
-      {t("Cloud import details", "Szczegóły importu chmury")}
+      {profile ? `${t("Details", "Szczegóły")}: ${profile}` : t("Cloud import details", "Szczegóły importu chmury")}
     </GhostButton></span>
     {open && createPortal(<AccountPeriodDrawer title={t("Claude cloud history", "Historia Claude w chmurze")}
-      subtitle={t("Access and measurement coverage", "Dostęp i kompletność pomiaru")} busy={false}
+      subtitle={profile ?? t("Access and measurement coverage", "Dostęp i kompletność pomiaru")} busy={false}
       closeLabel={t("Close cloud import details", "Zamknij szczegóły importu chmury")} className="ui-detail-drawer cloud-sessions-help"
       onClose={() => setOpen(false)} returnFocus={returnFocus.current}>
-      <CloudSessionsHelpContent problems={problems} />
+      <CloudSessionsHelpContent problems={problems} profile={profile} />
     </AccountPeriodDrawer>, document.body)}
   </>;
 }

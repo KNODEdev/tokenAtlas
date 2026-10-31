@@ -48,5 +48,5 @@ export function startArchiveRelocationVerification(roots:{archiveRoot:string;con
     }).finally(()=>{if(worker===next)worker=null;});
     // Keep exit delivery alive until completion; close() owns cancellation.
   };
-  return {update,async close(){closed=true;const active=worker;worker=null;if(active){active.kill();await active.exited;}}};
+  return {update,get running(){return worker!==null;},async close(){closed=true;const active=worker;worker=null;if(active){active.kill();await active.exited;}}};
 }

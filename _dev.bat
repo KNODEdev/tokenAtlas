@@ -13,6 +13,10 @@ set "PORT=%PORT_APP%"
 echo === tokenAtlas - DEV ===
 echo.
 
+REM Component preparation is a separate permission from access to account data.
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\dev\confirm-components.ps1"
+if errorlevel 1 (echo Preparation cancelled. & pause & exit /b 1)
+
 REM --- Prerequisites ---
 REM The official Bun (%USERPROFILE%\.bun\bin, installed if missing) goes first in PATH: a copy from
 REM another installer earlier in PATH may be older (winget 1.4.0 ran the app while tests used 1.4.2).

@@ -15,10 +15,17 @@ async function startOnce(root: string, database: string, env: Record<string, str
     const before = await status();
     const syncBefore = await sync();
     let confirmed = null, foreign = null;
+    const onboarding = await (await fetch(base + "/api/onboarding")).json();
+    const forbidden = await fetch(base + "/api/sync", {method:"POST",headers:{"content-type":"application/json"},body:"{}"});
+    if (onboarding.required && forbidden.status !== 403) throw new Error("manual sync bypassed consent");
     if (${confirm}) {
       // A simple cross-site form post and a foreign origin are refused; the app page's JSON request is accepted.
       foreign = [(await fetch(base + "/api/setup/confirm", { method: "POST" })).status,
         (await fetch(base + "/api/setup/confirm", { method: "POST", headers: { "content-type": "application/json", origin: "https://example.com" }, body: "{}" })).status];
+      const notConfirmed = await fetch(base + "/api/setup/confirm", {method:"POST",headers:{"content-type":"application/json"},body:"{}"});
+      if (onboarding.required && notConfirmed.status !== 403) throw new Error("locations bypassed consent");
+      const chosen = await fetch(base + "/api/onboarding", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({access:{localHistory:false,accountLimits:false,cloudHistory:false,prices:false}})});
+      if (!chosen.ok) throw new Error("consent save failed");
       confirmed = (await (await fetch(base + "/api/setup/confirm", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json()).locations_confirmed;
     }
     const after = await status();
@@ -54,9 +61,9 @@ test("a fresh database waits for confirmation, then remembers it across restarts
   } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 }, 60_000);
 
-test("TOKENATLAS_CONFIRM_LOCATIONS=0 starts a fresh database without waiting", async () => {
+test("TOKENATLAS_CONFIRM_LOCATIONS=0 cannot bypass access consent on a fresh database", async () => {
   const { root, database } = fixture();
   try {
-    expect((await startOnce(root, database, { TOKENATLAS_CONFIRM_LOCATIONS: "0" })).before).toBe(true);
+    expect((await startOnce(root, database, { TOKENATLAS_CONFIRM_LOCATIONS: "0" })).before).toBe(false);
   } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 }, 60_000);

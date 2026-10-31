@@ -129,7 +129,7 @@ const WORKERS = 3;
  */
 const REFRESH_SPACING_MS = 15_000;
 
-export function createDataRead(workerFactory = createDataReadWorker, options: { workers?: number; idleMs?: number; memory?: ResponseMemoryBudget } = {}) {
+export function createDataRead(workerFactory = createDataReadWorker, options: { workers?: number; idleMs?: number; memory?: ResponseMemoryBudget; canStart?: () => boolean } = {}) {
   const memory = options.memory ?? new ResponseMemoryBudget();
   const answers = new ResponseMemoryCache<Answer>(memory, answer => stringMemoryBytes(answer.version)
     + ("body" in answer ? stringMemoryBytes(answer.body) + stringMemoryBytes(JSON.stringify(answer.headers)) : 0), MAX_ANSWERS);
@@ -155,7 +155,7 @@ export function createDataRead(workerFactory = createDataReadWorker, options: { 
 
   /** Starts queued jobs on free workers: a screen's window rail first, then other requests, then background refreshes, then prefill. */
   const dispatch = () => {
-    while (queue.length && !stopped) {
+    while (queue.length && !stopped && (options.canStart?.() ?? true)) {
       let thread = idle.pop();
       if (!thread) {
         if (started >= poolSize) return;
@@ -185,6 +185,7 @@ export function createDataRead(workerFactory = createDataReadWorker, options: { 
   /** Queues one computation of `key`; requests asking for the same key share it. */
   const enqueue = (ctx: AppContext, request: AnalysisRequest, key: string, background: boolean, done: (message: WorkerMessage | null) => Answer | void,
     prefill = false): boolean => {
+    if (options.canStart && !options.canStart()) return false;
     const current = running.get(key);
     if (current) {
       // A screen now waits on a queued refresh or prefill: it goes ahead of them.
@@ -362,6 +363,7 @@ export function createDataRead(workerFactory = createDataReadWorker, options: { 
     return !state || state.configuration !== configuration || !!state.dirty || windowAnswerMarkedSince(ctx.sqlite, state.scope, state.checked);
   };
   const prefillStep = (ctx: AppContext) => {
+    if (options.canStart && !options.canStart()) return;
     // Only on a worker no request waits for, and on all workers but one (one at a time with a single worker).
     if (!prefill.ready || stopped || prefill.jobs.size >= Math.max(1, poolSize - 1) || queue.length || busy.size >= poolSize
       || !ctx.dbPath || ctx.dbPath === ":memory:") return;
@@ -489,7 +491,10 @@ export function createDataRead(workerFactory = createDataReadWorker, options: { 
      * Recomputes, in the background, the stored answers read lately that a mark, the clock or the
      * configuration made stale: returning to a screen finds them current. Others wait until they are read.
      */
+    isRunning: () => busy.size > 0,
+    resume: () => dispatch(),
     refreshStale(limit = 4) {
+      if (options.canStart && !options.canStart()) return;
       const ctx = lastContext;
       if (!ctx || stopped) return;
       const now = Date.now();

@@ -24,6 +24,7 @@ export class NativeFirstTokenReader implements FirstTokenReader {
   private jobs = new Map<string, { generation: string; result?: Prepared }>();
   constructor(private readonly onReady: () => void, private readonly capacity = 32,
     private readonly createPool = () => new ParsePool(2)) {}
+  get running(): boolean { return [...this.jobs.values()].some(job => !job.result); }
   accepts(key: string): boolean { return !this.closed && (this.jobs.has(key) || this.jobs.size < this.capacity); }
   read(key: string, generation: string, adapter: FirstTokenAdapter, file: string): Prepared | null {
     const known = this.jobs.get(key);
@@ -51,7 +52,7 @@ export class NativeFirstTokenReader implements FirstTokenReader {
 }
 
 /** Shared, bounded background job. GET readers never enter this module. */
-export function advanceFirstTokenTimes(db: Database, options: { adapters?: readonly FirstTokenAdapter[]; canWrite?(): boolean;
+export function advanceFirstTokenTimes(db: Database, options: { canReadSource?: (file: string) => boolean; adapters?: readonly FirstTokenAdapter[]; canWrite?(): boolean;
   archiveRoot?: string; physicalPath?: (path: string) => string; now?: number; budgetMs?: number; limit?: number;
   clock?(): number; reader?: FirstTokenReader } = {}) {
   if (!hasFirstTokenSchema(db)) return { processed: 0, pending: false, failed: 0, remaining: 0, completed: 0, total: 0 };
@@ -66,6 +67,7 @@ export function advanceFirstTokenTimes(db: Database, options: { adapters?: reado
   const preparedColumns = new Map(adapters.flatMap(adapter => adapter.prepared ? [[adapter.id,
     new Set((db.query(`PRAGMA table_info(${adapter.prepared.table})`).all() as { name: string }[]).map(c => c.name))] as const] : []));
   for (const queued of queue) {
+    if (options.canReadSource && !options.canReadSource(queued.path)) continue;
     if (options.canWrite?.() === false || clock() - started >= (options.budgetMs ?? 250)) break;
     const adapter = adapters.find(a => a.id === queued.provider);
     if (adapter) try {

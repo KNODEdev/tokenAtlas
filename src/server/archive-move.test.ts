@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { validateArchiveMoveDestination } from "./archive-move";
+import { archiveMoveStateDirectory, createArchiveMove, validateArchiveMoveDestination } from "./archive-move";
 
 async function run(script: string, env: Record<string, string | undefined>) {
   const proc = Bun.spawn([process.execPath, script], { cwd: process.cwd(), env, stdout: "pipe", stderr: "pipe" });
@@ -75,3 +75,19 @@ test("moving copies in the background, switches between processes and leaves the
     expect(fs.readFileSync(path.join(source, "codex", "PC-user", "rollout.jsonl"), "utf8")).toBe('{"tokens":7}\n');
   } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 }, 60000);
+
+
+test("paused archive moves do not launch copy work or activation retries", async () => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"atlas-move-pause-"));
+  const database=path.join(root,"db/atlas.sqlite"),stateDirectory=archiveMoveStateDirectory(database);
+  fs.mkdirSync(stateDirectory,{recursive:true});
+  // Even a retained pending pointer must remain untouched while the gate is closed.
+  fs.writeFileSync(path.join(stateDirectory,"archive-move.json"),JSON.stringify({jobId:"retained-job"}));
+  let activated=0;
+  const move=createArchiveMove({archiveRoot:path.join(root,"archive"),database,canStart:()=>false,activate:()=>{activated++;}});
+  try {
+    move.resume();expect(move.running).toBe(false);expect(activated).toBe(0);
+    expect(()=>move.start(path.join(root,"new-archive"))).toThrow("paused");
+    expect(JSON.parse(fs.readFileSync(path.join(stateDirectory,"archive-move.json"),"utf8"))).toEqual({jobId:"retained-job"});
+  } finally {await move.close();fs.rmSync(root,{recursive:true,force:true});}
+});

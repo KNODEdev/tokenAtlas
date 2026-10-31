@@ -1,7 +1,10 @@
+import { cloudProfiles } from "../sync/claude-cloud-sync";
+import { accessAllowed, initializeOnboarding, readOnboarding, stampOnboardingAdoption } from "../config/onboarding";
 import type { AppContext } from "./app-context-types";
 import type { CodexProbeRunner } from "./account-probes";
 import { DATA_VIEWS, DIRECT_DATA_ROUTES } from "./data-views";
-import { resolveDbPath } from "../db";
+import { resolveDbPath, initDb } from "../db";
+import { applyDrizzleMigrations, ensureRawSyncIndexes } from "../db/migrate";
 import { readStartupAccounts } from "../config/accounts-document";
 import { configFile, ARCHIVE_ROOT, CONFIG_ROOT, MACHINE, archive, PROFILE } from "../config/paths";
 import { assertExistingAtlasSchemaCurrent, pendingAtlasBootstrapRecovery, pendingAtlasBootstrapVendors, finishAtlasBootstrapRecovery } from "../db/bootstrap";
@@ -84,8 +87,20 @@ export function startServer(
     readStartupAccounts(configFile("accounts.json"), databasePath);
     assertExistingAtlasSchemaCurrent(databasePath);
   }
-  const bootstrapResult = ownsContext ? runAtlasBootstrap(databasePath) : null;
+  if (ownsContext) initializeOnboarding(databasePath, fs.existsSync(databasePath) && fs.statSync(databasePath).size > 0);
+  const access = (scope?: keyof import("../shared/onboarding").OnboardingAccess) => !ownsContext && !ctx?.dbPath || accessAllowed(databasePath, scope);
+  const history = () => access("localHistory") || access("cloudHistory");
+  const currentSyncRoots = () => access("localHistory") ? syncFileRoots() : access("cloudHistory")
+    ? cloudProfiles(databasePath).map(profile => ({ path: profile.archiveDir, vendor: "claude" as const, kind: "archive" as const })) : [];
+  const initialOnboarding = readOnboarding(databasePath);
+  const bootstrapResult = ownsContext && accessAllowed(databasePath, "localHistory") ? runAtlasBootstrap(databasePath) : null;
+  if (ownsContext && !fs.existsSync(databasePath)) {
+    // Preparing an empty local schema does not read source files or install archive snapshots.
+    const empty = initDb(databasePath);
+    try { applyDrizzleMigrations(empty.db); ensureRawSyncIndexes(empty.sqlite); } finally { empty.sqlite.close(); }
+  }
   const ctx = runtime.context ?? createAppContext(customDbPath);
+  if (ownsContext) stampOnboardingAdoption(ctx.sqlite);
   const serve = runtime.serve ?? Bun.serve;
   const rawSetTimeout = runtime.setTimeout ?? globalThis.setTimeout;
   const rawSetInterval = runtime.setInterval ?? globalThis.setInterval;
@@ -112,22 +127,22 @@ export function startServer(
     const stall = mainThreadStallCheck();
     scheduleInterval(stall.tick, stall.intervalMs);
   }
-  const relocationVerification=ownsContext?startArchiveRelocationVerification({archiveRoot:ARCHIVE_ROOT,configRoot:CONFIG_ROOT},result=>{
+  const relocationVerification=ownsContext && access("localHistory")?startArchiveRelocationVerification({archiveRoot:ARCHIVE_ROOT,configRoot:CONFIG_ROOT},result=>{
     if(result.status==="pending")console.warn("[tokenAtlas archive] Restart verification pending:",result.reason);
   }):null;
   if(relocationVerification) {
-    scheduleTimeout(relocationVerification.update,1000);
-    scheduleInterval(relocationVerification.update,60000);
+    scheduleTimeout(()=>{if(access("localHistory"))relocationVerification.update();},1000);
+    scheduleInterval(()=>{if(access("localHistory"))relocationVerification.update();},60000);
   }
   if (ownsContext) {
-    ctx.scanCodexProfiles = () => scanCodexProfiles({ machine: MACHINE, declaredHomes: ctx.accounts.sources
+    ctx.scanCodexProfiles = () => !access("accountLimits") ? [] : scanCodexProfiles({ machine: MACHINE, declaredHomes: ctx.accounts.sources
       .filter(s => (s.vendor ?? "codex") === "codex" && (!s.machine || s.machine.toLowerCase() === MACHINE.toLowerCase()))
       .flatMap(s => s.source_home ? [s.source_home] : []) });
-    refreshCodexDiscovery(ctx);
-    ctx.scanVendorProfiles = () => scanVendorProfiles({machine:MACHINE, declaredHomes:ctx.accounts.sources
+    if (access("accountLimits")) refreshCodexDiscovery(ctx);
+    ctx.scanVendorProfiles = () => !access("accountLimits") ? [] : scanVendorProfiles({machine:MACHINE, declaredHomes:ctx.accounts.sources
       .filter(s => ["claude","grok","gemini"].includes(s.vendor ?? "") && (!s.machine || s.machine.toLowerCase() === MACHINE.toLowerCase()))
       .flatMap(s => s.source_home ? [{vendor:s.vendor as VendorProfile["vendor"],home:s.source_home}] : [])});
-    refreshVendorDiscovery(ctx);
+    if (access("accountLimits")) refreshVendorDiscovery(ctx);
   }
   const handleFetch = createFetchHandler(ctx);
   const server = serve({
@@ -153,7 +168,7 @@ export function startServer(
   // The writer lives outside the HTTP event loop and resumes durable dirty keys after restart. The
   // sync process and a remap take turns with it through the write lease (U2.2); it only waits
   // while this thread writes readings, so those single rows never queue behind one of its batches.
-  const backgroundMayStart = () => !ctx.databaseRelocating && !liveReadings.running && !vendorProbesInFlight.size;
+  const backgroundMayStart = () => access() && !awaitingLocations && !ctx.databaseRelocating && !liveReadings.running && !vendorProbesInFlight.size;
   let reportedDeclarations: string | null = null;
   const analysisMaintenance: ReturnType<typeof startAnalysisMaintenance> | null = ownsContext ? startAnalysisMaintenance(ctx.dbPath ?? resolveDbPath(customDbPath), () => ctx.accounts,
     backgroundMayStart, result => {
@@ -175,27 +190,27 @@ export function startServer(
   // Every second: the current projection is the queue's first job and readings must reach the screen soon.
   if (analysisMaintenance) scheduleInterval(analysisMaintenance.update, 1000);
   // Stored window answers read lately are kept current off the HTTP thread (data-read.ts).
-  if (ownsContext) scheduleInterval(() => ctx.analysisReader?.refreshStale(), 2000);
+  if (ownsContext) scheduleInterval(() => { if (access() && !awaitingLocations) ctx.analysisReader?.refreshStale(); }, 2000);
   // Every window screen's default answers are prefilled in the background, one at a time while no read waits.
-  if (ownsContext) scheduleInterval(() => ctx.analysisReader?.prefill(ctx), 1000);
+  if (ownsContext) scheduleInterval(() => { if (access() && !awaitingLocations) ctx.analysisReader?.prefill(ctx); }, 1000);
   if(ownsContext) {
-    scheduleInterval(()=>void advanceAnalysisRebuildSources(ctx),3000);
+    scheduleInterval(()=>{if(access("localHistory"))void advanceAnalysisRebuildSources(ctx);},3000);
   }
   console.log(`[tokenAtlas API] Running at http://127.0.0.1:${server.port}`);
   const rootDir = path.resolve(import.meta.dir, "../..");
   const everyMin = Number(process.env.TOKENATLAS_SYNC_MINUTES ?? 5);
   const syncFiles=Number.isFinite(everyMin)&&everyMin>0?new SyncFileQueue(ARCHIVE_ROOT):null;
-  let queueRoots=syncFiles?syncFileRoots():[];
+  let queueRoots=syncFiles && history()?currentSyncRoots():[];
   let reconcileAfterWriter = false;
-  let bootstrapCatchUpMode = bootstrapResult?.catchUpMode ?? null;
+  let bootstrapCatchUpMode = bootstrapResult?.catchUpMode ?? (initialOnboarding.required ? "incremental" : null);
   const bootstrapRecoveryId = bootstrapCatchUpMode === "full"
     ? pendingAtlasBootstrapRecovery(ctx.dbPath ?? resolveDbPath(customDbPath)) : null;
   const bootstrapRecoveryVendors = bootstrapRecoveryId
     ? pendingAtlasBootstrapVendors(ctx.dbPath ?? resolveDbPath(customDbPath))?.filter(isVendorId) as VendorId[] | undefined
     : undefined;
-  setFirstImportPending(bootstrapCatchUpMode === "full" && bootstrapRecoveryId !== null);
-  setAwaitingLocations(firstImportPending && process.env.TOKENATLAS_CONFIRM_LOCATIONS?.trim() !== "0"
-    && !locationsConfirmed(ctx.sqlite));
+  setFirstImportPending(initialOnboarding.required || bootstrapCatchUpMode === "full" && bootstrapRecoveryId !== null);
+  setAwaitingLocations((firstImportPending || initialOnboarding.required) && !locationsConfirmed(ctx.sqlite)
+    && (initialOnboarding.required || process.env.TOKENATLAS_CONFIRM_LOCATIONS?.trim() !== "0"));
   if (awaitingLocations) {
     getAtlasBootstrapState().message = "Waiting for the folders to be confirmed on the start screen";
     console.log("[tokenAtlas API] Empty database: the first import waits for the folders to be confirmed on the start screen " +
@@ -204,21 +219,25 @@ export function startServer(
   const archiveCompression = ownsContext && process.env.NODE_ENV !== "test"
     && process.env.TOKENATLAS_ARCHIVE_COMPRESSION?.trim() === "1"
     ? startArchiveCompressionMaintenance({ archiveRoot: ARCHIVE_ROOT, databasePath: ctx.dbPath ?? resolveDbPath(customDbPath) },
-      () => !closed && !awaitingLocations && !firstImportPending && !bootstrapCatchUpMode
+      () => access("localHistory") && !closed && !awaitingLocations && !firstImportPending && !bootstrapCatchUpMode
         && !activeSyncCompletion && !getRemapState().running && !ctx.databaseRelocating,
       result => { if (result.turn?.job.compressed) ctx.syncWatcher?.reconcile(); }) : null;
   if (archiveCompression) scheduleInterval(archiveCompression.update, 1000);
   // Claude cloud sessions → `-cloud` archive folders; the archive watcher then queues them like another computer's files.
   const cloudSessions = ownsContext && process.env.NODE_ENV !== "test"
     ? startClaudeCloudMaintenance(
-      () => !closed && !awaitingLocations && !firstImportPending && !bootstrapCatchUpMode && !ctx.databaseRelocating,
-      () => ctx.syncWatcher?.reconcile()) : null;
+      () => access("cloudHistory") && !closed && !awaitingLocations && !firstImportPending && !bootstrapCatchUpMode && !ctx.databaseRelocating,
+      () => {
+        if (!history()) return;
+        if (ctx.syncWatcher) ctx.syncWatcher.reconcile();
+        else void startSyncCompletion(rootDir, "auto", "incremental", ctx);
+      }) : null;
   ctx.cloudSessions = cloudSessions ?? undefined;
   if (cloudSessions) scheduleInterval(cloudSessions.update, 5000);
   // A catch-up started again after an incomplete one reads only what is still queued.
   let bootstrapRetry = false;
   const runQueuedReconciliation = () => {
-    if (!reconcileAfterWriter || getRemapState().running || awaitingLocations) return;
+    if (!history() || !reconcileAfterWriter || getRemapState().running || awaitingLocations) return;
     reconcileAfterWriter = false;
     if (bootstrapCatchUpMode) {
       const mode = bootstrapCatchUpMode;
@@ -284,15 +303,16 @@ export function startServer(
   if (Number.isFinite(everyMin) && everyMin > 0) {
     ctx.syncWatcher = startSyncWatcher({
       resolveRoots:()=>{
-        queueRoots=syncFileRoots();
-        return [...queueRoots.map(root=>({path:root.path,label:`${root.vendor} ${root.kind}`})),{path:CONFIG_ROOT,label:"shared configuration"}];
+        queueRoots=currentSyncRoots();
+        return history() ? [...queueRoots.map(root=>({path:root.path,label:`${root.vendor} ${root.kind}`})),{path:CONFIG_ROOT,label:"shared configuration"}] : [];
       },
       ignoreChange:file=>!!file&&(/[/\\]\.archive-inventory[/\\]/.test(file)||/\.tmp(?:-|$)|\.conflict-[a-f0-9]{64}/i.test(file)),
-      onFileChange:file=>syncFiles!.signal(file,queueRoots),
-      onReconciliationNeeded:()=>syncFiles!.reconcileLater(),
+      onFileChange:file=>{if(history())syncFiles!.signal(file,queueRoots);},
+      onReconciliationNeeded:()=>{if(history())syncFiles!.reconcileLater();},
       dbPath: ctx.dbPath ?? resolveDbPath(customDbPath),
       reconciliationMs: everyMin * 60_000,
       runIncremental: async () => {
+        if (!history() || awaitingLocations) return;
         if (bootstrapCatchUpMode) {
           reconcileAfterWriter = true;
           runQueuedReconciliation();
@@ -317,19 +337,22 @@ export function startServer(
     );
   }
   ctx.confirmLocations = () => {
+    if (readOnboarding(databasePath).required) throw new Error("Confirm access before starting. / Najpierw potwierdź dostęp.");
     if (!awaitingLocations) return;
     ctx.sqlite.query("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
       .run(LOCATIONS_CONFIRMED_KEY, new Date().toISOString());
     setAwaitingLocations(false);
-    console.log("[tokenAtlas API] Folders confirmed - starting the first import.");
+    console.log("[tokenAtlas API] Folders confirmed.");
+    if (access("cloudHistory")) cloudSessions?.runSoon();
+    if (!history()) return;
     const firstImport: FirstImport = { started_at: new Date().toISOString(), source_files: null };
     ctx.firstImport = firstImport;
-    void countSourceFiles(syncFileRoots().filter(root => root.kind === "source"))
+    if (access("localHistory")) void countSourceFiles(syncFileRoots().filter(root => root.kind === "source"))
       .then(files => { firstImport.source_files = files; }, () => {});
     reconcileAfterWriter = true;
     runQueuedReconciliation();
   };
-  if (needsRemap(ctx.sqlite)) {
+  if (access("localHistory") && needsRemap(ctx.sqlite)) {
     const why =
       storedFingerprint(ctx.sqlite) !== rulesFingerprint()
         ? "assignment rules changed since the last remap"
@@ -352,7 +375,7 @@ export function startServer(
     // lease, its transactions may be long (a first-fill publication), so the reading is skipped,
     // not awaited: the next probe or the run's end takes it, and the event loop never waits for
     // them. The background writer's batches are short enough to wait for.
-    if (closed) return false;
+    if (closed || !access("accountLimits") || awaitingLocations) return false;
     const holder = writeLeaseHolder(ctx.sqlite);
     return !holder || holder.kind === "background";
   };
@@ -387,7 +410,7 @@ export function startServer(
     let lastSignedIn = signedIn(ctx.codexDiscovery?.profiles ?? [], ctx.vendorDiscovery?.profiles ?? []);
     // A sign-in change is rare; probes and live readings rescan the profiles they read themselves.
     scheduleInterval(() => {
-      if (activeSyncCompletion || getRemapState().running) return;
+      if (!access("accountLimits") || awaitingLocations || activeSyncCompletion || getRemapState().running) return;
       try {
         const codexProfiles = ctx.scanCodexProfiles?.() ?? [];
         const vendorProfiles = ctx.scanVendorProfiles?.() ?? [];
@@ -419,7 +442,7 @@ export function startServer(
         `(TOKENATLAS_PROBE_MINUTES to change, 0 to disable)`
     );
   }
-  if (Number.isFinite(probeMin) && probeMin > 0 && ctx.vendorDiscovery) {
+  if (Number.isFinite(probeMin) && probeMin > 0 && (ctx.vendorDiscovery || ownsContext)) {
     let polling = false;
     const pollVendors = async () => {
       if (polling) return;
@@ -427,7 +450,7 @@ export function startServer(
       try {
         if (!await beforeLiveRead()) return;
         refreshVendorDiscovery(ctx);
-        await Promise.all(ctx.vendorDiscovery!.accounts.map(account=>probeDiscoveredVendor(account.id)));
+        await Promise.all((ctx.vendorDiscovery?.accounts ?? []).map(account=>probeDiscoveredVendor(account.id)));
         ctx.responseCache?.invalidateReadings();
       } catch (e) { console.warn("[tokenAtlas discovery] account probe failed", e); }
       finally { polling = false; liveReadings.noteAttempt(["claude", "grok", "gemini"]); }
@@ -444,7 +467,7 @@ export function startServer(
     scheduleInterval(() => void pollVendors(), probeMin * 60_000);
   }
   const configuredClaudeAccount = claudeAccountId(ctx.claudeGauge.subscription);
-  if (!ctx.vendorDiscovery && Number.isFinite(probeMin) && probeMin > 0 && ctx.claudeGauge?.plan && configuredClaudeAccount) {
+  if (!ownsContext && !ctx.vendorDiscovery && Number.isFinite(probeMin) && probeMin > 0 && ctx.claudeGauge?.plan && configuredClaudeAccount) {
     const subscription = configuredClaudeAccount;
     const claudeLabel = probeSubscriptionGate(ctx, "claude", subscription);
     const pollClaude = liveReadings.register("claude", "claude", () => {
@@ -461,7 +484,7 @@ export function startServer(
     console.log(`[tokenAtlas API] Claude usage probe every ${probeMin} min for ${subscription}`);
   }
   const grokLog = grokUnifiedLogPath();
-  if (!ctx.vendorDiscovery && Number.isFinite(probeMin) && probeMin > 0 && fs.existsSync(grokLog)) {
+  if (!ownsContext && !ctx.vendorDiscovery && Number.isFinite(probeMin) && probeMin > 0 && fs.existsSync(grokLog)) {
     const subscription = ctx.grokGauge.subscription || ctx.grokGauge.store || "grok";
     const grokHome = path.dirname(path.dirname(grokLog));
     const pollGrok = liveReadings.register("grok", "grok", () => {
@@ -493,10 +516,11 @@ export function startServer(
     scheduleInterval(pollGrok, probeMin * 60_000);
     console.log(`[tokenAtlas API] Grok billing-log probe every ${probeMin} min for ${subscription}`);
   }
-  const glmKey = readGlmKey();
-  if (Number.isFinite(probeMin) && probeMin > 0 && glmKey.creds) {
+  const glmKey = access("accountLimits") ? readGlmKey() : { creds: null, error: null };
+  if (Number.isFinite(probeMin) && probeMin > 0 && (glmKey.creds || ownsContext)) {
     const glmLabel = probeSubscriptionGate(ctx, "glm", "glm");
     const pollGlm = liveReadings.register("glm", "gauges", () => {
+      if (!readGlmKey().creds) return;
       const label = glmLabel();
       if (label == null) return;
       return runGlmProbeCycle(ctx.sqlite, label, undefined, {
@@ -507,13 +531,13 @@ export function startServer(
     });
     scheduleTimeout(pollGlm, 5_000);
     scheduleInterval(pollGlm, probeMin * 60_000);
-    console.log(`[tokenAtlas API] GLM quota probe every ${probeMin} min (${glmKey.creds.provider})`);
+    console.log(`[tokenAtlas API] GLM quota probe every ${probeMin} min (${glmKey.creds?.provider ?? "waiting for access"})`);
   } else if (glmKey.error) {
     console.log(`[tokenAtlas API] GLM quota probe wylaczony: ${glmKey.error}`);
   }
   const geminiMin = Number(process.env.TOKENATLAS_GEMINI_MINUTES ?? 30);
-  const pool = loadPool();
-  if (!ctx.vendorDiscovery && Number.isFinite(geminiMin) && geminiMin > 0 && pool.length > 0) {
+  const pool = access("accountLimits") ? loadPool() : [];
+  if (!ownsContext && !ctx.vendorDiscovery && Number.isFinite(geminiMin) && geminiMin > 0 && pool.length > 0) {
     let sweeping = false;
     const pollGemini = liveReadings.register("gemini", "gemini", () => {
       if (sweeping) return;
@@ -553,6 +577,18 @@ export function startServer(
       }
     }, 15_000);
   }
+  ctx.onboardingInFlight = () => !!activeSyncCompletion || getRemapState().running || liveReadings.running
+    || vendorProbesInFlight.size > 0 || !!analysisMaintenance?.running || !!cloudSessions?.status().running
+    || !!archiveCompression?.running || !!ctx.analysisReader?.isRunning() || !!relocationVerification?.running || !!ctx.archiveMove?.running;
+  ctx.onboardingChanged = () => {
+    if (!access()) return;
+    ctx.analysisReader?.resume();
+    if (access("localHistory")) ctx.archiveMove?.resume();
+    if (!access("localHistory")) { bootstrapCatchUpMode = null; setFirstImportPending(false); }
+    if (access("accountLimits")) { refreshCodexDiscovery(ctx); refreshVendorDiscovery(ctx); }
+    if (history()) { reconcileAfterWriter = true; runQueuedReconciliation(); ctx.syncWatcher?.reconcile(); }
+    if (access("cloudHistory") && !awaitingLocations) cloudSessions?.runSoon();
+  };
   const close = () => {
     if (closed) return;
     closed = true;
@@ -577,6 +613,7 @@ export function startServer(
     // Both moves hand the supervisor a request and stop this process; it switches and starts a new one.
     const restartFor = (message: import("./supervisor").DatabaseRestartRequest | import("./supervisor").ArchiveSwitchRequest) => {
       const rebuild = analysisRebuildStatus(ctx.sqlite);
+      if (message.type === "activate-archive" && !access("localHistory")) throw new Error("Archive work paused or access unavailable");
       if (ctx.databaseRelocating || activeSyncCompletion || getRemapState().running
         || liveReadings.running || vendorProbesInFlight.size || rebuild?.state === "queued" || rebuild?.state === "running") {
         throw new Error("Wait for synchronization or recalculation to finish. / Poczekaj na zakończenie synchronizacji lub przeliczania.");
@@ -603,9 +640,10 @@ export function startServer(
     ctx.archiveMove = createArchiveMove({
       archiveRoot: ARCHIVE_ROOT, database: ctx.dbPath ?? resolveDbPath(customDbPath),
       activate: (jobId, stateDirectory) => restartFor({ type: "activate-archive", jobId, stateDirectory }),
+      canStart: () => access("localHistory"),
       previousResult: JSON.parse(process.env.TOKENATLAS_ARCHIVE_MOVE_RESULT || "null"),
     });
-    ctx.archiveMove.resume();
+    if (access("localHistory")) ctx.archiveMove.resume();
   }
   return { server, ctx, close };
 }

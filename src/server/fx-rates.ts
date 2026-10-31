@@ -88,6 +88,7 @@ export interface FxRatesOptions {
   fetchImpl?: FetchLike;
   /** False: never start a request (tests, `TOKENATLAS_FX_FETCH=0`). */
   network?: boolean;
+  mayFetch?: () => boolean;
 }
 export interface FxRatesTurn { stored: number; waiting: number; fetching: boolean; error: string | null }
 
@@ -113,12 +114,15 @@ export function advanceFxRates(db: Database, options: FxRatesOptions): FxRatesTu
   }
   const needs = fxRateNeeds(db).filter((need) => (state.retryAt.get(needKey(need)) ?? 0) <= now);
   const network = options.network ?? process.env.TOKENATLAS_FX_FETCH !== "0";
-  if (needs.length && network && !state.inFlight) {
+  if (needs.length && network && (options.mayFetch?.() ?? true) && !state.inFlight) {
     state.inFlight = true;
     // A day the request does not resolve (or a failure) waits before it is asked again.
     for (const need of needs) state.retryAt.set(needKey(need), now + RETRY_MS);
     let failed: string | null = null;
-    void fetchNbpRates(needs, options.fetchImpl, (error) => { failed ??= error instanceof Error ? error.message : String(error); })
+    void fetchNbpRates(needs, options.mayFetch ? ((url, init) => {
+      if (!options.mayFetch!()) return Promise.reject(new Error("Price updates paused"));
+      return (options.fetchImpl ?? fetch as unknown as FetchLike)(url, init);
+    }) : options.fetchImpl, (error) => { failed ??= error instanceof Error ? error.message : String(error); })
       .then((rates) => { state.fetched.push(...rates); state.lastError = failed; })
       .finally(() => { state.inFlight = false; });
   }
@@ -133,3 +137,5 @@ export function resetFxRatesState(): void {
 export async function settleFxRates(): Promise<void> {
   while (state.inFlight) await new Promise((resolve) => setTimeout(resolve, 1));
 }
+
+export function fxRatesInFlight(): boolean { return state.inFlight; }

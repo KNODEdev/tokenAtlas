@@ -1,3 +1,4 @@
+import { accessAllowed } from "../src/config/onboarding";
 import path from "node:path";
 import { resolveDbPath } from "../src/db";
 import { initializeArchiveWriterIdentity } from "../src/sync/archive-writers";
@@ -75,8 +76,11 @@ export async function runArchiveRelocationCli(args: string[], print: (line: stri
     print(JSON.stringify(await prepareArchiveCleanupPlan(options.jobId!,{stateDirectory:options.stateDirectory,after:options.after,env:process.env})));
     return;
   }
+  const permissionDatabase = process.env.TOKENATLAS_ONBOARDING_DB;
+  const canContinue = () => !permissionDatabase || accessAllowed(permissionDatabase, "localHistory");
   do {
-    const state = await advanceArchiveRelocation(options.jobId!, options);
+    if (!canContinue()) return;
+    const state = await advanceArchiveRelocation(options.jobId!, { ...options, canContinue });
     print(JSON.stringify(relocationProgress(state)));
     if (state.phase === "ready-to-switch" || state.phase === "activated" || options.command === "advance") return;
   } while (true);

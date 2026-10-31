@@ -1,3 +1,4 @@
+import { initializeOnboarding } from "../../src/config/onboarding";
 import fs from "node:fs";
 import path from "node:path";
 import { activeDatabasePath } from "../../src/db";
@@ -11,6 +12,7 @@ export function startPreparation(options: {
   port: number; dbPath?: string; publicDirectory?: string; commands?: PreparationCommand[];
 }) {
   const dbPath = options.dbPath ?? activeDatabasePath();
+  if (!options.commands) initializeOnboarding(dbPath, fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0);
   const publicDirectory = path.resolve(options.publicDirectory ?? path.join(import.meta.dir, "../../public"));
   const startedAt = new Date().toISOString();
   const state: StartupStatus = { phase: "migration-check", startedAt, stageStartedAt: startedAt,

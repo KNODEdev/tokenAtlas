@@ -8,6 +8,9 @@ import { LANGUAGE_OPTIONS, useI18n } from "../lib/i18n";
 import { SetupSources, setupDeclarations, useDatabaseMove, type SetupRow } from "./Setup";
 import "../components/AppHeader.css";
 import "./FirstRun.css";
+import type { OnboardingAccess, OnboardingState } from "../../shared/onboarding";
+import { confirmFirstRun } from "../lib/onboarding";
+import { AccessChoices, AccessSummary, WelcomePurpose } from "../components/Onboarding";
 
 type FolderKey = "archive" | "config" | "database" | "temporary" | "snapshot";
 
@@ -24,7 +27,7 @@ function shortPath(value: string, home?: string): string {
  * in HelpDots so the paths stay readable. Rows only collect changes; the one button applies them all,
  * and on a clean machine it also creates the suggested archive.
  */
-export function FirstRun({ onDone }: { onDone: () => void }) {
+export function FirstRun({ onDone, onboarding }: { onDone: () => void; onboarding: OnboardingState }) {
   const { language, setLanguage, t } = useI18n();
   const state = useAsync(() => api.setup(), []);
   const data: SetupState | null = state.data ?? null;
@@ -35,6 +38,9 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
+  const [step, setStep] = useState(0);
+  const [access, setAccess] = useState<OnboardingAccess>(onboarding.access);
+  const [accepted, setAccepted] = useState(false);
   const [initialSources, setInitialSources] = useState("");
   const [done, setDone] = useState<{ wrote: string[]; restart: string | null } | null>(null);
   const databaseMove = useDatabaseMove();
@@ -65,25 +71,26 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
   // Order matters: the temporary folder applies at once, declarations and folders are written next, and
   // a database move goes last because it restarts the server. Folders confirmed after a restart only.
   const start = async () => {
-    if (!data) return;
+    if (!data || !accepted || step !== 2 || busy) return;
     setBusy(true);
     setErr(null);
     try {
       if (value("temporary")) await api.saveTemporaryDirectory(value("temporary"));
       let restartReason: string | null = null, wrote: string[] = [];
-      if (folderChanged || sourcesEdited || !data.configured) {
+      if (folderChanged || sourcesEdited || !data.configured || access.localHistory || access.cloudHistory) {
         const archive = value("archive") || (createDefault ? data.archive.root : "");
         // Accounts come from each provider's login; a subscription that names no account would never
         // match one and only shadow the real account, so the first save declares sources alone.
         const declarations = setupDeclarations(rows);
+        const subscriptions = declarations.subscriptions.filter(subscription => subscription.account);
         const res = await api.setupSave({
           archive: archive || null,
           ...(archive ? { archiveAction: value("archive") ? archiveAction : "create" } : {}),
           // An inherited configuration folder must be named, or choosing the archive would move it.
           config: value("config") || (createDefault && data.config.explicit ? data.config.root : null),
           snapshot: value("snapshot") || null,
-          ...declarations,
-          subscriptions: declarations.subscriptions.filter((subscription) => subscription.account),
+          sources: declarations.sources,
+          ...(subscriptions.length ? { subscriptions } : {}),
         });
         wrote = res.wrote;
         if (res.restart_required) restartReason = res.restart_reason;
@@ -94,7 +101,7 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
         return;
       }
       if (restartReason) { setDone({ wrote, restart: restartReason }); return; }
-      await api.confirmLocations();
+      await confirmFirstRun(access, () => api.confirmLocations());
       onDone();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -122,12 +129,22 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
             ))}
           </div>
         </div>
+        <ol className="onboarding-steps" aria-label={t("First start", "Pierwszy start")}>
+          {[t("Purpose", "Cel"), t("Data and access", "Dane i dostęp"), t("Summary", "Podsumowanie")].map((label, index) =>
+            <li key={label} aria-current={step === index ? "step" : undefined} className={step > index ? "is-done" : undefined}><span>{index + 1}</span>{label}</li>)}
+        </ol>
         {state.error ? <ErrorState message={state.error} onRetry={state.reload} />
           : !data ? <div className="first-run-loading"><LoadingStatus label={t("Checking what this machine knows about itself", "Sprawdzam, co ta maszyna o sobie wie")} /></div>
           : done ? <Saved done={done} onDone={onDone} />
           : <>
+          {step === 0 && <WelcomePurpose />}
+          {step === 1 && <>
+            <div className="first-run-head"><h1 className="first-run-title is-step">{t("Choose data and access", "Wybierz dane i dostęp")}</h1></div>
+            <p className="onboarding-lead">{t("Local history is enough to start. Network connections are optional.", "Na początek wystarczy lokalna historia. Połączenia sieciowe są opcjonalne.")}</p>
+            <AccessChoices access={access} onChange={setAccess} />
+            <details className="onboarding-folders"><summary>{t("Advanced: folders, profiles and subscriptions", "Zaawansowane: foldery, profile i subskrypcje")}</summary>
             <div className="first-run-head">
-              <h1 className="first-run-title">{t("Where tokenAtlas keeps its data", "Gdzie tokenAtlas trzyma dane")}</h1>
+              <h2 className="first-run-title">{t("Where tokenAtlas keeps its data", "Gdzie tokenAtlas trzyma dane")}</h2>
               <span className="first-run-machine">{data.machine} / {data.login}</span>
             </div>
             <p className="first-run-lead">
@@ -211,9 +228,17 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
                 </Section>}
               </div>}
             </div>
+            </details>
+          </>}
+          {step === 2 && <>
+            <div className="first-run-head"><h1 className="first-run-title is-step">{t("Ready when you are", "Zacznij, kiedy chcesz")}</h1></div>
+            <AccessSummary access={access} archive={value("archive") || data.archive.root} />
+            <label className="onboarding-accept"><input type="checkbox" aria-label={t("Confirm selected access", "Potwierdź wybrany dostęp")} checked={accepted} onChange={event => setAccepted(event.target.checked)} />
+              {t("I confirm this access and the selected storage locations.", "Potwierdzam ten zakres dostępu i wybrane miejsca zapisu.")}</label>
+          </>}
             {error && <p className="first-run-error" role="alert">{error}</p>}
             <div className="first-run-foot">
-              <span className="first-run-foot-note">
+              {step > 0 && <span className="first-run-foot-note">
                 {editing !== null
                   ? t("Finish the open change first: Done or Cancel.", "Najpierw zakończ otwartą zmianę: Gotowe albo Anuluj.")
                   : changedLabels.length === 0
@@ -222,14 +247,15 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
                     <strong>{t("To save:", "Do zapisania:")}</strong> {changedLabels.join(", ")}.{" "}
                     {restarts && t("The app restarts, then you confirm the folders once more.", "Aplikacja uruchomi się ponownie, potem jeszcze raz potwierdzisz foldery.")}
                   </>}
-              </span>
-              <GhostButton emphasis onClick={start} disabled={busy || editing !== null || !!databaseMove.moving}>
+              </span>}
+              {step > 0 && <GhostButton onClick={() => setStep(value => value - 1)} disabled={busy || editing !== null}>{t("Back", "Wstecz")}</GhostButton>}
+              {step < 2 ? <GhostButton emphasis disabled={editing !== null} onClick={() => setStep(value => value + 1)}>{t("Continue", "Dalej")}</GhostButton> :
+              <GhostButton emphasis onClick={start} disabled={!accepted || busy || editing !== null || !!databaseMove.moving}>
                 {databaseMove.moving ? t("Moving the database…", "Przenoszę bazę…")
                   : busy ? t("Saving…", "Zapisuję…")
                   : restarts ? t("Save and restart", "Zapisz i uruchom ponownie")
-                  : changedLabels.length || !data.configured ? t("Save and start", "Zapisz i zacznij")
-                  : t("Start with these folders", "Zacznij z tymi folderami")}
-              </GhostButton>
+                  : t("Start preparation and analysis", "Rozpocznij przygotowanie i analizę")}
+              </GhostButton>}
             </div>
           </>}
       </div>

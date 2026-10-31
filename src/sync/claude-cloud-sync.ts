@@ -1,9 +1,11 @@
+import { readStartupAccounts } from "../config/accounts-document";
+import { accessAllowed, requireAccess, readOnboarding } from "../config/onboarding";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { canonicalJson } from "../config/canonical-json";
 import { localStateRoot } from "../config/local-identity";
-import { ARCHIVE_ROOT, configFile, requireArchiveRoot } from "../config/paths";
+import { ARCHIVE_ROOT, configFile, requireArchiveRoot, MACHINE, expandPath } from "../config/paths";
 import { createTemporaryWorkspace } from "../config/temporary-storage";
 import { resolveDbPath } from "../db";
 import { loadProjects, type ProjectsConfig } from "../projects/remap";
@@ -42,11 +44,15 @@ export interface CloudSyncOptions {
   repositories?: () => CloudRepositoryConfig;
   auth?: (profile: CloudProfile) => Promise<CloudAuth>;
   now?: () => Date;
+  canContinue?: () => boolean;
 }
 
 /** One cloud folder per Claude profile this computer mirrors (`EXAMPLE-MAIN-cloud`, `EXAMPLE-MAIN-sample_a-claude-2-cloud`). */
-export function cloudProfiles(): CloudProfile[] {
-  return profileMirrorTargets("claude", []).map(target => ({
+export function cloudProfiles(database = resolveDbPath()): CloudProfile[] {
+  const declared = readOnboarding(database).legacy ? null : new Set(readStartupAccounts(configFile("accounts.json"), database).sources
+    .filter(source => source.vendor === "claude" && source.source_home && (!source.machine || source.machine.toLowerCase() === MACHINE.toLowerCase()))
+    .map(source => path.resolve(expandPath(source.source_home!)).toLowerCase()));
+  return profileMirrorTargets("claude", []).filter(target => !declared || declared.has(path.resolve(path.dirname(target.source)).toLowerCase())).map(target => ({
     sourceHome: path.dirname(target.source), archiveDir: `${target.destination}-cloud`,
   }));
 }
@@ -168,6 +174,9 @@ function publishGrowth(destination: string, records: readonly unknown[], provena
 }
 
 export async function syncClaudeCloudSessions(options: CloudSyncOptions = {}): Promise<CloudSyncResult> {
+  const production = !options.get && !options.auth && !options.profiles;
+  const allowed = () => (!production || accessAllowed(resolveDbPath(), "cloudHistory")) && (options.canContinue?.() ?? true);
+  if (production) requireAccess(resolveDbPath(), "cloudHistory");
   const now = options.now ?? (() => new Date());
   const startedAt = now().toISOString();
   const archiveRoot = options.archiveRoot ?? (requireArchiveRoot(), ARCHIVE_ROOT);
@@ -186,6 +195,7 @@ export async function syncClaudeCloudSessions(options: CloudSyncOptions = {}): P
     return cloudPlaces(sources, clones, repositories);
   };
   for (const profile of options.profiles ?? cloudProfiles()) {
+    if (!allowed()) break;
     const outcome: CloudProfileResult = { archiveDir: profile.archiveDir, sessions: 0, changed: 0, published: 0, errors: [] };
     result.profiles.push(outcome);
     let auth: CloudAuth, sessions: Array<Record<string, unknown>>, owner: string;
@@ -201,6 +211,7 @@ export async function syncClaudeCloudSessions(options: CloudSyncOptions = {}): P
     }
     const checkpoints = (state.profiles[profileKey(profile)] ??= { sessions: {} }).sessions;
     for (const session of sessions) {
+      if (!allowed()) break;
       const id = session.id as string, updatedAt = String(session.updated_at ?? "");
       if (!/^[A-Za-z0-9_-]+$/.test(id)) { outcome.errors.push(`unexpected session id: ${id.slice(0, 60)}`); continue; }
       const eventsFile = path.join(profile.archiveDir, `${id}.events.jsonl`);

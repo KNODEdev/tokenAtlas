@@ -1,6 +1,8 @@
 # Spokojny pierwszy start i widok podstawowy
 
-Status: **plan i interaktywny prototyp do oceny, bez implementacji w aplikacji**.
+Status 2026-10-31: **wdrożenie w aplikacji na osobnej gałęzi porównawczej**.
+Instrukcja uruchomienia i zakres dowodu: [implementation.md](implementation.md).
+Poniższy plan i statyczny prototyp zachowują punkt odniesienia projektu z 30 października.
 Data: 2026-10-30. Gałąź: `codex/onboarding-preview`.
 Punkt odniesienia: `main` / `d3e8a3b66b226d57bb9034976267e1e6761e3c16`.
 
@@ -35,9 +37,9 @@ panele boczne, kontekstowe szczegóły i dobrowolny samouczek. Desktop tylko.
 Zachowujemy [Paper atlas](../paper-atlas.md), nazwy pojęć, precyzję i wspólne
 rejestry. Nie przebudowujemy obliczeń ani nawigacji całej aplikacji.
 
-Zgoda właściciela w rozmowie obejmuje plan na osobnej gałęzi i podgląd.
-Ten dokument nie jest poleceniem uruchomienia kolejki, aktywacji migracji,
-zastąpienia zainstalowanego interfejsu, restartu, publikacji ani scalenia.
+Właściciel 31 października zlecił także implementację do aplikacji na tej gałęzi
+i uruchomienie osobnego porównania. Działająca instalacja, publikacja i scalenie
+pozostają poza tą zmianą.
 
 ## Punkt wyjścia potwierdzony w źródłach
 
@@ -219,7 +221,7 @@ Każdy etap kończy się własnym porównaniem A/B i lokalną weryfikacją.
 - [x] Osobna gałąź i worktree z zapisanym SHA punktu odniesienia.
 - [x] Plan, kolejność, kontrakt zgody i kryteria odbioru.
 - [x] Interaktywny podgląd na syntetycznych danych.
-- [ ] Implementacja ONB-01–06 w aplikacji.
+- [x] Implementacja ONB-01–06 w aplikacji; zakres sprawdzeń i ograniczenia w implementation.md.
 - [ ] Próba z nowymi użytkownikami.
 - [ ] Aktywacja i scalenie po decyzji właściciela.
 
