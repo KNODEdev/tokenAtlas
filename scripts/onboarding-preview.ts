@@ -26,7 +26,7 @@ const READS = new Set([
   "/api/codex-capacity", "/api/codex-capacity-range", "/api/model-capacity", "/api/model-usage-share",
   "/api/manual-capacity", "/api/window-end-overrides", "/api/codex-pricing", "/api/codex-ledger-settings",
   "/api/source-health", "/api/conversation-course", "/api/analysis/rebuild", "/api/setup/cloud-sessions",
-  "/api/metric-report", "/api/metric-reports",
+  "/api/metric-report", "/api/metric-reports", "/api/allowance-summary",
 ]);
 const ONBOARDING = new Set(["/api/onboarding", "/api/onboarding/preferences", "/api/onboarding/background"]);
 const STATIC_TYPES = new Set([".html", ".js", ".css", ".woff2", ".woff", ".ttf", ".svg", ".png", ".ico", ".webp", ".jpg"]);

@@ -23,7 +23,7 @@ export async function startMetricsPreview(options: {
     sites.push(startMetricsStaticPreview(siteOutput, "candidate"));
     sites.push(startMetricsStaticPreview(options.siteBaseline, "baseline"));
     const manifest = {
-      synthetic: true, app: { candidate: app.candidate, main: app.main, mainCommit: "d3e8a3b" },
+      synthetic: true, app: { candidate: app.candidate, main: app.main, mainCommit: "9250aa6" },
       site: { candidate: sites[0]!.url, main: sites[1]!.url, baselineBranch: "master", baselineCommit: "4609695" },
       counts: app.counts, metricPackage: app.metricPackage, runtime: app.runtime,
       scope: "One synthetic prepared dataset; metric reports exported unchanged from the application to the website. Existing website examples remain the prior public snapshots.",
@@ -52,7 +52,7 @@ if (import.meta.main) {
   };
   const comparison = await startMetricsPreview({
     appCandidate: arg("--app-candidate", path.join(root, "candidate-app")),
-    appMain: arg("--app-main", path.join(repo, "TMP/onboarding-comparison/main-public")),
+    appMain: arg("--app-main", path.join(root, "main-9250aa6-app")),
     siteSource: arg("--site-source", path.resolve(repo, "../tokenAtlas-landing")),
     siteBaseline: arg("--site-main", path.join(root, "landing-main-source/landing")),
   });

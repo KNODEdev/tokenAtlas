@@ -50,6 +50,17 @@ test("both app builds use the same prepared usage with no providers or report wr
   const info = await (await fetch(comparison.candidate + "/__preview/info")).json();
   expect(info.counts.events).toBeGreaterThan(900);
   expect(info.backgroundWorkers).toBe(0);
+  for (const base of [comparison.main, comparison.candidate]) {
+    const candidates = await fetch(base + "/api/allowance-summary?candidates=1");
+    expect(candidates.status).toBe(200);
+    expect((await candidates.json()).candidates.map((entry: { account: string }) => entry.account).sort()).toEqual(["codex1", "codex2"]);
+    const summary = await fetch(base + "/api/allowance-summary?a=codex1&since=2026-08-01&until=2026-10-31&unit=api_standard");
+    expect(summary.status).toBe(200);
+    const side = (await summary.json()).sides[0];
+    expect(side.account).toBe("codex1");
+    expect(side.summary).not.toBeNull();
+    expect(side.state).not.toBe("error");
+  }
   expect((await fetch(comparison.candidate + "/api/metric-reports", {
     method: "POST", headers: { Origin: comparison.candidate, "Content-Type": "application/json" }, body: "{}",
   })).status).toBe(405);

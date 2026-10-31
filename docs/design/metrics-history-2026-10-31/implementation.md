@@ -2,7 +2,9 @@
 
 Gałąź aplikacji: `codex/metrics-history`, baza `ecd9d7a` (z onboardingiem).
 Gałąź strony: `codex/metrics-history`, baza `master` / `4609695`.
-Porównanie aplikacji odnosi się do `main` / `d3e8a3b`.
+Porównanie aplikacji odnosi się do `main` / `9250aa6`. Podczas prac główna gałąź
+otrzymała UR-014; zmiany te scalono do gałęzi metryk i odświeżono obie kompilacje.
+Pierwszy etap porównania odnosił się do `d3e8a3b`.
 Zakres i metoda: [plan](README.md). Weryfikacja lokalna; bez GitHub Actions.
 
 ## Co wdrożono
@@ -63,7 +65,7 @@ bun --no-env-file run ./scripts/metrics-preview.ts
 ```
 
 Runner używa uprzednio przygotowanej kompilacji aplikacji main
-`TMP/onboarding-comparison/main-public` oraz statycznej strony z archiwum Git
+`TMP/metrics-comparison/main-9250aa6-app` oraz statycznej strony z archiwum Git
 `TMP/metrics-comparison/landing-main-source/landing`. Te robocze kopie nie są
 częścią repo. Aby przygotować je w innym checkoutcie, wyeksportuj wskazane wyżej
 commity przez `git archive`, zbuduj aplikację do osobnego absolutnego `outDir`,
@@ -124,6 +126,10 @@ zachowuje identyczne bajty; potwierdzenie jest osobnym zapisem.
 - Niezależny końcowy replay: 101 testów i 1391 asercji, bez porażek w tym zestawie;
   obie kontrole typów przeszły. Wcześniejszy pełny zestaw strony: 117 testów.
   Końcowy build aplikacji i cztery istniejące buildy strony przeszły lokalnie.
+- Po odświeżeniu względem `main@9250aa6`: 39 testów backendu / 566 asercji,
+  39 testów UI i nawigacji / 202 asercje oraz osobno 4 testy podglądu / 48 asercji
+  przeszły. Obie kompilacje aplikacji, kontrola typów i niezależny przegląd
+  integracji nowych tras opłacalności z metrykami również przeszły.
 - W przeglądarce sprawdzono aplikację przy szerokości 1440: polskie liczby,
   tryb podstawowy i pełny, jasny i ciemny motyw, jawny wybór subskrypcji raportu,
   oryginalne wydanie i korektę tego samego okresu. Znaczniki historycznej pojemności
