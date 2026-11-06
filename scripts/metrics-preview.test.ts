@@ -33,7 +33,9 @@ test("canonical fixture reports are identical in app API and the website handoff
   expect(pkg.publications).toEqual([]);
   expect(JSON.stringify(pkg)).not.toContain("alpha@example.test");
   expect(JSON.stringify(pkg)).not.toContain(comparison.runtime);
-  expect(pkg.reports).toHaveLength(3);
+  expect(pkg.reports.length).toBeGreaterThan(40);
+  expect(pkg.reports.some((entry: { reportAsOf: string }) => entry.reportAsOf < "2026-10-01")).toBe(true);
+  expect(pkg.reports.some((entry: { reportAsOf: string }) => entry.reportAsOf.startsWith("2026-10-18"))).toBe(false);
   const corrected = pkg.reports.find((entry: { supersedes: string | null }) => entry.supersedes);
   expect(corrected).toBeDefined();
   expect(corrected.reportAsOf).toBe("2026-10-30T00:00:00.000Z");

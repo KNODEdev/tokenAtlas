@@ -31,3 +31,9 @@ uses `--s-9`. No new CSS, tokens, variants or primitives.
 Owner decision, 2026-10-26: newest entries always appear first. Account rows use
 latest activity; expanded plan periods and their tooltip history run newest first,
 including multiple changes during the same day. Cost does not determine ordering.
+
+2026-11-06: MetricReportHistory composes existing Tabs, HelpDot, Table and the drawer.
+MetricHistoryChart uses the existing chart palette, axes and keyboard conventions;
+its local stylesheet controls chart sizing, focus and layout. No new appearance
+tokens or shared primitive variants. Chart and selected report precede the complete
+revision table; observation dates run chronologically only inside the chart.

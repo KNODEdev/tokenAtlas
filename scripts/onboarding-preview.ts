@@ -48,7 +48,7 @@ function staticRoot(input: string): string {
   return root;
 }
 
-export async function startOnboardingComparison(options: { candidate: string; main: string; ready?: boolean; metrics?: boolean }) {
+export async function startOnboardingComparison(options: { candidate: string; main: string; ready?: boolean; metrics?: boolean; mainLabel?: string }) {
   const candidate = staticRoot(options.candidate), main = staticRoot(options.main);
   const fontRoot = fs.realpathSync(path.join(repo, "src", "web", "fonts"));
   const sharedFonts = new Map(SHARED_FONTS.map(name => {
@@ -113,7 +113,8 @@ export async function startOnboardingComparison(options: { candidate: string; ma
     const headers = { "Cache-Control": "no-store", "X-TokenAtlas-Synthetic": "1",
       "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'" };
     if (file.endsWith(".html")) {
-      const title = variant === "main" ? "MAIN · dane testowe" : options.metrics ? "STATYSTYKI · dane testowe" : "ONBOARDING · dane testowe";
+      const title = (variant === "main" ? options.mainLabel ?? "MAIN · dane testowe" : options.metrics ? "STATYSTYKI · dane testowe" : "ONBOARDING · dane testowe")
+        .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       const banner = `<aside style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;background:#332c20;color:#fff6df;padding:3px 10px;font:11px sans-serif;pointer-events:auto;border-radius:4px 4px 0 0" aria-label="Comparison test data">${title} · ${fixture.counts.accounts} konta / ${fixture.counts.events} zdarzeń · wspólne lokalne fonty · <a style="color:inherit" href="/__preview/info" target="_blank">fixture</a>${variant === "candidate" ? ' · <button style="font:inherit" onclick="fetch(\'/__preview/replay\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},body:\'{}\'}).then(()=>location.reload())">Pierwszy start od nowa</button>' : ""}</aside>`;
       const html = fs.readFileSync(file, "utf8").replace("</body>", `${banner}</body>`)
         .replace("</head>", `<link rel="stylesheet" href="${FONT_PREFIX}fonts.css"></head>`)

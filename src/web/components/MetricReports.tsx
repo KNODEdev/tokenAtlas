@@ -7,6 +7,7 @@ import { dayTime, pct } from "../lib/format";
 import { ALL_ACCOUNT, subscriptionName, type RosterCard } from "../lib/roster";
 import { latestMetricCorrection, metricChange, metricCohort, metricLabel, metricPeriod, metricQuality, metricReason, metricValue } from "../lib/metric-reports";
 import { AccountPeriodDrawer } from "./AccountPeriodDrawer";
+import { MetricHistoryChart } from "./MetricHistoryChart";
 import { EmptyState, ErrorState, Fact, FactNote, Facts, GhostButton, HelpDot, LoadingCard, Picker, Table, TableRow, Tabs, Td, Th } from "./ui";
 
 export interface MetricReportScope { account: string; provider: string; label: string }
@@ -92,6 +93,7 @@ export function MetricReportHistory({ scope, paused, initialMetric, onClose, ret
   const { t } = useI18n();
   const state = useAsync(signal => metricReportsApi.history(scope, signal), [scope.account, scope.provider]);
   const [chosen, setChosen] = useState<string | null>(null), [view, setView] = useState("then"), [metric, setMetric] = useState<MetricName>(initialMetric);
+  const detailStart = useRef<HTMLElement>(null);
   const reports = [...state.data?.reports ?? []].sort((left, right) => right.reportAsOf.localeCompare(left.reportAsOf) || right.revision - left.revision);
   const anchor = reports.find(report => report.reportId === chosen) ?? reports.find(report => report.reportId === state.data?.latest) ?? reports[0];
   const latest = anchor && latestMetricCorrection(anchor, reports);
@@ -102,6 +104,10 @@ export function MetricReportHistory({ scope, paused, initialMetric, onClose, ret
   const publication = publications.find(item => item.reportId === reportId);
   const publishedAnchor = publications.some(item => item.reportId === anchor?.reportId);
   const pickReport = (id: string) => { setChosen(id); setView("then"); };
+  const openSelectedReport = (id: string) => {
+    pickReport(id);
+    detailStart.current?.focus();
+  };
   return <AccountPeriodDrawer title={t("Report history", "Historia raportów")} subtitle={scope.label} busy={false} onClose={onClose} returnFocus={returnFocus}
     className="ui-detail-drawer" closeLabel={t("Close report history", "Zamknij historię raportów")}>
     {paused && <p className="mono" role="status">{t("Background work paused · browsing saved reports", "Praca w tle wstrzymana · przeglądasz zapisane raporty")}</p>}
@@ -110,14 +116,11 @@ export function MetricReportHistory({ scope, paused, initialMetric, onClose, ret
       : !reports.length ? !state.error && <EmptyState title={t("No saved reports", "Brak zapisanych raportów")}
         detail={t("The history starts when a report is saved. Opening this view does not start preparation or publish a report.", "Historia zaczyna się po zapisaniu raportu. Otwarcie widoku nie uruchamia przygotowania ani publikacji.")} />
       : <>
-        <Table tableId="metric-report-history"><thead><TableRow header><Th>{t("Period", "Okres")}</Th><Th>{t("Result", "Wynik")}</Th><Th>{t("Revision", "Rewizja")}</Th><Th>{t("State", "Stan")}</Th></TableRow></thead>
-          <tbody>{reports.map(item => <TableRow key={item.reportId} className={`ui-open-row${item.reportId === reportId ? " is-selected" : ""}`} onClick={() => pickReport(item.reportId)}>
-            <Td><button className="ui-open-row-button" onClick={() => pickReport(item.reportId)}>{metricPeriod(metric === "capacity" ? item.periods.capacity : item.periods.speed)} ›</button></Td>
-            <Td mono>{metricValue(item.metrics.find(value => value.metric === metric), t)}</Td>
-            <Td mono>{item.revision}{item.supersedes ? ` · ${t("correction", "korekta")}` : ""}</Td>
-            <Td>{publications.some(p => p.reportId === item.reportId) ? t("Published", "Opublikowane") : item.reconstruction ? t("Reconstruction", "Rekonstrukcja") : t("Prepared locally", "Przygotowane lokalnie")}</Td>
-          </TableRow>)}</tbody></Table>
-        <section><Tabs value={view} onChange={setView} options={[
+        <section><h3>{t("Measurement timeline", "Historia pomiarów")}</h3>
+          <Tabs value={metric} onChange={setMetric} options={(["capacity", "throughput", "ttft"] as const).map(value => ({ value, label: metricLabel(value, t) }))} />
+          {state.data?.history?.version === 1 && <MetricHistoryChart history={state.data.history} reports={reports} metric={metric} selected={reportId} published={new Set(publications.map(item => item.reportId))} onPick={openSelectedReport} />}
+        </section>
+        <section ref={detailStart} tabIndex={-1} aria-label={t("Selected report", "Wybrany raport")}><h3>{t("Selected report", "Wybrany raport")}</h3><Tabs value={view} onChange={setView} options={[
           { value: "then", label: publishedAnchor ? t("Published then", "Opublikowane wtedy") : t("Prepared then", "Przygotowane wtedy") },
           { value: "latest", label: t("Latest correction of this period", "Najnowsza korekta tego okresu") },
         ]} /></section>
@@ -132,7 +135,6 @@ export function MetricReportHistory({ scope, paused, initialMetric, onClose, ret
                 notes={<FactNote>{t("Separate from local preparation", "Oddzielnie od lokalnego przygotowania")}</FactNote>} />
             </Facts>
             <section><h3>{t("Measurement", "Pomiar")}</h3>
-              <Tabs value={metric} onChange={value => setMetric(value as MetricName)} options={(["capacity", "throughput", "ttft"] as const).map(value => ({ value, label: metricLabel(value, t) }))} />
               <MetricReportDetail report={report} metric={metric} />
               <GhostButton onClick={() => { onClose(); if (metric === "capacity") onCapacity(); else onSpeed(); }}>{metric === "capacity" ? t("Open Capacity", "Otwórz Pojemność") : t("Open Speed", "Otwórz Szybkość")}</GhostButton>
             </section>
@@ -149,6 +151,15 @@ export function MetricReportHistory({ scope, paused, initialMetric, onClose, ret
               <a className="ui-open-row-button" href={`/api/metric-report?${new URLSearchParams({ account: scope.account, provider: scope.provider, reportId: report.reportId })}`} target="_blank" rel="noreferrer">{t("Immutable report JSON", "JSON niezmiennego raportu")} ›</a>
             </section>
           </> : !detail.error && <EmptyState title={t("This edition is unavailable", "To wydanie jest niedostępne")} />}
+        <section><h3>{t("All report revisions", "Wszystkie rewizje raportów")}</h3>
+          <Table tableId="metric-report-history"><thead><TableRow header><Th>{t("Period", "Okres")}</Th><Th>{t("Result", "Wynik")}</Th><Th>{t("Revision", "Rewizja")}</Th><Th>{t("State", "Stan")}</Th></TableRow></thead>
+            <tbody>{reports.map(item => <TableRow key={item.reportId} className={`ui-open-row${item.reportId === reportId ? " is-selected" : ""}`} onClick={() => openSelectedReport(item.reportId)}>
+              <Td><button className="ui-open-row-button" onClick={event => { event.stopPropagation(); openSelectedReport(item.reportId); }}>{metricPeriod(metric === "capacity" ? item.periods.capacity : item.periods.speed)} ›</button></Td>
+              <Td mono>{metricValue(item.metrics.find(value => value.metric === metric), t)}</Td>
+              <Td mono>{item.revision}{item.supersedes ? ` · ${t("correction", "korekta")}` : ""}</Td>
+              <Td>{publications.some(p => p.reportId === item.reportId) ? t("Published", "Opublikowane") : item.reconstruction ? t("Reconstruction", "Rekonstrukcja") : t("Prepared locally", "Przygotowane lokalnie")}</Td>
+            </TableRow>)}</tbody></Table>
+        </section>
       </>}
   </AccountPeriodDrawer>;
 }

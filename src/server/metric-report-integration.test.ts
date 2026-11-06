@@ -16,6 +16,19 @@ test("canonical prepared capacity and timing produce the same immutable report i
       const latest = pkg.reports.find(r=>r.reportId===pkg.latest);
       const response = await fixture.stateApi(new Request('http://127.0.0.1/api/metric-report?account=codex1&provider=codex'));
       const api = await response.json();
+      const listResponse = await fixture.stateApi(new Request('http://127.0.0.1/api/metric-reports?account=codex1&provider=codex'));
+      const list = await listResponse.json();
+      const historyMatches = metricHash(list.history) === metricHash(pkg.history);
+      const originalCount = pkg.reports.filter(report => report.revision === 1).length;
+      const corrected = pkg.reports.find(report => report.revision > 1);
+      const historyEditions = pkg.history.series.length === 3 && pkg.history.series.every(series =>
+        series.original.length === originalCount && series.latest.length === originalCount && corrected
+        && series.original.some(point => point.reportId === corrected.supersedes)
+        && !series.original.some(point => point.reportId === corrected.reportId)
+        && series.latest.some(point => point.reportId === corrected.reportId)
+        && !series.latest.some(point => point.reportId === corrected.supersedes)
+        && series.latest.at(-1)?.reportId === pkg.latest);
+      const historyHashes = list.reports.every(report => pkg.reports.find(candidate => candidate.reportId === report.reportId)?.contentHash === report.contentHash);
       const db = new Database(fixture.database,{readonly:true});
       const accounts=JSON.parse(fs.readFileSync(${JSON.stringify(root)}+'/config/accounts.json','utf8'));
       const {accountResolverOf}=await import('./src/server/account-scope.ts');
@@ -95,7 +108,7 @@ test("canonical prepared capacity and timing produce the same immutable report i
       const after=fs.readFileSync(metricReportRoot(fixture.database)+'/index.json','utf8');
       db.close();
       for(const report of pkg.reports)verifyMetricReport(fixture.database,report.reportId);
-      console.log('METRIC_INTEGRATION='+JSON.stringify({reports:pkg.reports.length,latestAsOf:latest.reportAsOf,apiEqual:metricHash(api.report)===metricHash(latest),publicThroughput:latest.metrics[1].value,canonicalThroughput:candidate.total.long_out*1000/candidate.total.long_ms,measured:latest.metrics[2].counts.current,ttft:latest.metrics[2].value,capacity:latest.metrics[0].value,correction:pkg.reports.some(r=>r.supersedes),pausedUnchanged:before===after,guardedReads,planChangeComparable:changedMetric.comparable,rangeClocks:rangeClocks.length,rangesBefore,planCurrentCalls:changedMetric.counts.current,planPreviousCalls:changedMetric.counts.previous,noCapacityWindows:changedEvidence.capacity.length===0,publicationRefresh,futureCutoffStable,futureRows:futureRows.length,newDayUnchanged,historicalCorrected:oldAfter>oldBefore,forbiddenCaught,enabledCaptured,pausedGateUnchanged,deniedGateUnchanged}));
+      console.log('METRIC_INTEGRATION='+JSON.stringify({reports:pkg.reports.length,historyMatches,historyEditions,historyHashes,latestAsOf:latest.reportAsOf,apiEqual:metricHash(api.report)===metricHash(latest),publicThroughput:latest.metrics[1].value,canonicalThroughput:candidate.total.long_out*1000/candidate.total.long_ms,measured:latest.metrics[2].counts.current,ttft:latest.metrics[2].value,capacity:latest.metrics[0].value,correction:pkg.reports.some(r=>r.supersedes),pausedUnchanged:before===after,guardedReads,planChangeComparable:changedMetric.comparable,rangeClocks:rangeClocks.length,rangesBefore,planCurrentCalls:changedMetric.counts.current,planPreviousCalls:changedMetric.counts.previous,noCapacityWindows:changedEvidence.capacity.length===0,publicationRefresh,futureCutoffStable,futureRows:futureRows.length,newDayUnchanged,historicalCorrected:oldAfter>oldBefore,forbiddenCaught,enabledCaptured,pausedGateUnchanged,deniedGateUnchanged}));
     } finally {await fixture.close();}
   `;
   try {
@@ -112,7 +125,10 @@ test("canonical prepared capacity and timing produce the same immutable report i
       .find((s) => s.startsWith("METRIC_INTEGRATION="));
     expect(line).toBeDefined();
     const result = JSON.parse(line!.slice("METRIC_INTEGRATION=".length));
-    expect(result.reports).toBe(3);
+    expect(result.reports).toBeGreaterThanOrEqual(3);
+    expect(result.historyMatches).toBe(true);
+    expect(result.historyEditions).toBe(true);
+    expect(result.historyHashes).toBe(true);
     expect(result.latestAsOf).toBe("2026-10-31T00:00:00.000Z");
     expect(result.apiEqual).toBe(true);
     expect(result.publicThroughput).toBe(result.canonicalThroughput);

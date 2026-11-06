@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import type { MetricReport, MetricResult } from "../../shared/metric-report";
+import type { MetricHistoryPoint, MetricReport, MetricResult } from "../../shared/metric-report";
 import { metricPeriods } from "../../shared/metric-report";
 import { metricReportsApi } from "../lib/api/metric-reports";
 import { setLanguage } from "../lib/i18n";
-import { findByText, flushUntil, installTestDom, invoke, type TestNode } from "../lib/test-dom-harness";
-import { MetricReportSummary } from "./MetricReports";
+import { findByAttribute, findByText, flushUntil, installTestDom, invoke, type TestNode } from "../lib/test-dom-harness";
+import { MetricReportHistory, MetricReportSummary } from "./MetricReports";
 import { bustApiMemo, refreshApiData } from "../lib/api";
 
 const scope = { account: "fixture", provider: "codex", label: "Fixture subscription" };
@@ -102,6 +102,74 @@ test("a published prepared result replaces the initial preparing state through t
     expect(reads).toBe(2);
     expect(dom.host.textContent).not.toContain("Preparing measurements");
   } finally { await act(async () => root.unmount()); fetcher.mockRestore(); bustApiMemo(); dom.restore(); }
+});
+
+test("timeline ranges use the latest saved date and points open exact original or corrected editions", async () => {
+  setLanguage("en");
+  const dom = installTestDom(), root = createRoot(dom.host as unknown as Element);
+  const dated = (id: string, day: string, value: number | null, revision = 1): MetricReport => {
+    const at = `${day}T00:00:00.000Z`;
+    return { ...report(id, revision), reportAsOf: at, periods: metricPeriods(at),
+      metrics: [metric("capacity", 4), metric("throughput", value), metric("ttft", null)] };
+  };
+  const fixed = dated("fixed", "2026-10-31", 65, 2);
+  fixed.supersedes = "first";
+  fixed.metrics = [{ ...metric("throughput", 65), quality: "lower_bound" }, metric("ttft", null)];
+  const reports = [dated("old", "2026-05-01", 18),
+    dated("before-ninety", "2026-08-02", 25), dated("on-ninety", "2026-08-03", 26), dated("ninety", "2026-09-01", 27),
+    dated("before-thirty", "2026-10-01", 35), dated("on-thirty", "2026-10-02", 36),
+    dated("zero", "2026-10-28", 0), dated("joined", "2026-10-29", 39),
+    dated("missing", "2026-10-30", null), dated("first", "2026-10-31", 50), fixed];
+  const point = (reportId: string, connectFrom: string | null = null, breakReasons: MetricHistoryPoint["breakReasons"] = []): MetricHistoryPoint => ({ reportId, connectFrom, breakReasons });
+  const prefix = [point("old"), point("before-ninety", null, ["gap"]), point("on-ninety", null, ["quality"]), point("ninety", null, ["gap"]),
+    point("before-thirty", null, ["gap"]), point("on-thirty", null, ["quality"]), point("zero", null, ["gap"]), point("joined", "zero"), point("missing", null, ["missing"])];
+  const history = spyOn(metricReportsApi, "history").mockResolvedValue({ reports, latest: "fixed", history: { version: 1, series: [
+    { metric: "throughput", original: [...prefix, point("first", null, ["missing"])], latest: [...prefix, point("fixed", null, ["quality"])] },
+    { metric: "capacity", original: [point("first")], latest: [point("first")] },
+    { metric: "ttft", original: [point("first")], latest: [point("fixed")] },
+  ] } });
+  const read = spyOn(metricReportsApi, "report").mockImplementation(async (_scope, id) => ({ report: reports.find(item => item.reportId === id) ?? null, preparation: "ready" }));
+  const marker = (id: string) => findByAttribute(dom.host, "data-report-id", id);
+  const press = (label: string) => invoke(findByText(dom.host, "BUTTON", label)!, "onClick");
+  try {
+    await act(async () => root.render(<MetricReportHistory scope={scope} initialMetric="throughput" paused={false} onClose={() => {}} returnFocus={null} onCapacity={() => {}} onSpeed={() => {}} />));
+    await flushUntil(() => marker("first") !== null);
+    expect(marker("ninety")).toBeNull();
+    expect(marker("old")).toBeNull();
+    expect(marker("before-thirty")).toBeNull();
+    expect(marker("on-thirty")).not.toBeNull();
+    expect(marker("zero")?.attributes["aria-label"]).toContain("0.0 tok/s");
+    expect(marker("missing")?.attributes["aria-label"]).toContain("No measurement");
+    expect(Number(marker("missing")?.children.find(node => node.tagName === "CIRCLE")?.attributes.cy))
+      .toBeGreaterThan(Number(marker("zero")?.children.find(node => node.tagName === "CIRCLE")?.attributes.cy));
+    expect(nodes(dom.host).flatMap(node => node.attributes["data-connect-to"] ?? [])).toEqual(["joined"]);
+    expect(dom.host.textContent).toContain("18.0 tok/s"); // The full revision table survives the chart range filter.
+    await press("90 days");
+    expect(marker("ninety")).not.toBeNull();
+    expect(marker("old")).toBeNull();
+    expect(marker("before-ninety")).toBeNull();
+    expect(marker("on-ninety")).not.toBeNull();
+    await press("All history");
+    expect(marker("old")).not.toBeNull();
+    let focusedLast = false;
+    marker("first")!.focus = () => { focusedLast = true; };
+    await invoke(marker("old")!, "onKeyDown", { key: "End", preventDefault() {} });
+    expect(focusedLast).toBe(true);
+    await invoke(marker("first")!, "onKeyDown", { key: "Enter", preventDefault() {} });
+    await flushUntil(() => read.mock.calls.at(-1)?.[1] === "first");
+    await press("Latest corrections");
+    expect(marker("first")).toBeNull();
+    expect(marker("fixed")?.attributes["aria-label"]).toContain("≥ 65.0 tok/s");
+    await invoke(marker("fixed")!, "onClick");
+    await flushUntil(() => read.mock.calls.at(-1)?.[1] === "fixed");
+    await press("First token");
+    expect(dom.host.textContent).toContain("No numeric observations in this range");
+    expect(marker("fixed")?.attributes["aria-label"]).toContain("No measurement");
+    expect(nodes(dom.host).some(node => node.attributes["data-connect-to"])).toBe(false);
+    await press("Capacity for price");
+    expect(marker("first")?.attributes["aria-label"]).toContain("≈ 4.00×");
+    expect(nodes(dom.host).filter(node => node.attributes["data-report-id"])).toHaveLength(1);
+  } finally { await act(async () => root.unmount()); history.mockRestore(); read.mockRestore(); dom.restore(); }
 });
 
 test("loading, preparing, partial, missing and failed reads remain distinct", async () => {
