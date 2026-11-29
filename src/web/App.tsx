@@ -249,6 +249,8 @@ export function App() {
     // an archive of closed ones never conjures one, and never lands inside it.
     return cards.filter((c) => c.active).length >= 2 ? [buildAllCard(cards), ...cards] : cards;
   }, [language, rosterState.data, contextPreview]);
+  const continuedCodexPlans = useMemo(() => new Map((rosterState.data?.accounts ?? []).flatMap(row =>
+    row.vendor === "codex" && row.continued_plan ? [[row.id, row.continued_plan] as const] : [])), [rosterState.data]);
   const activeRosterCards = useMemo(() => rosterCards.filter((c) => c.active), [rosterCards]);
   const accountsList = accountsState.data?.subscriptions ?? [];
   const rosterIds = useMemo(() => new Set(rosterState.data?.accounts.map(entry => entry.id) ?? []), [rosterState.data]);
@@ -421,7 +423,7 @@ export function App() {
     setMobileNav(false);
   }, []);
   const openDataSettings = useCallback((target: DataSettingsTarget) => {
-    setDataSettings({ ...target, returnScreen: screen === "models" || screen === "model-traffic" || screen === "model-cost" || screen === "periods" ? screen : "capacity" });
+    setDataSettings({ ...target, returnScreen: target.returnScreen ?? screen });
     setAccount(target.account);
     setScreen("settings");
     setPalette(false);
@@ -709,6 +711,7 @@ export function App() {
         {showRail &&
           (rosterCards.length > 0 ? (
             <SubscriptionRail cards={rosterCards} selected={account} onSelect={setAccount} headerHeight={shellHeaderHeight} width={subsWidth} compact={compactRail}
+              onEditPeriod={id => openDataSettings({ area: "periods", account: id })}
               onToggleCompact={viewportRailMode === "full" ? () => setRailPreference(compactRail ? "full" : "compact") : undefined} />
           ) : (
             <RailSkeleton width={subsWidth} rows={5} rowHeight={62} />
@@ -781,7 +784,7 @@ export function App() {
               returnFocus={periodsOpener.current} className="subscription-periods-drawer"
               closeLabel={t("Close account periods", "Zamknij okresy konta")}
               title={t("Account periods", "Okresy kont")} subtitle={periodsSubject.label}>
-              <AccountPeriodsSettings provider={periodsSubject.provider} providerAliases={[periodsSubject.provider]} focus={periodsSubject.account} />
+              <AccountPeriodsSettings provider={periodsSubject.provider} providerAliases={[periodsSubject.provider]} focus={periodsSubject.account} extras={{ continuedCodexPlans }} />
             </AccountPeriodDrawer>}
             {/* Speed reads whole subscriptions per model (docs/design/model-speed-mockup.html, approved 2026-10-07). */}
             {/* Report controls keep fixed places: a screen that does not use one disables it instead of removing it. */}
@@ -972,7 +975,7 @@ export function App() {
           {screenProps && screen === "usage" && <Usage />}
           {screenProps && screen === "projects" && <Projects {...screenProps} cards={rosterCards} />}
           {screenProps && (screen === "sources" || screen === "data-problems" || screen === "data-operations") && <Sources {...screenProps} view={screen} />}
-          {screenProps && screen === "settings" && <Settings {...screenProps} />}
+          {screenProps && screen === "settings" && <Settings {...screenProps} continuedCodexPlans={continuedCodexPlans} />}
           </LoadingScope.Provider>
         </div>
       </main>

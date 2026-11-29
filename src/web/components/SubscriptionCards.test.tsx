@@ -322,6 +322,23 @@ describe("archive line", () => {
 });
 
 describe("archived card", () => {
+  it("opens period settings for the expanded inactive account independently of card selection", async () => {
+    setLanguage("en");
+    const { host, restore } = installTestDom(), root = createRoot(host as unknown as Element);
+    const edits: string[] = [], picks: string[] = [];
+    try {
+      await act(async () => root.render(<SubscriptionRail selected="main" onSelect={id => picks.push(id)}
+        onEditPeriod={id => edits.push(id)} cards={cards([{ id: "main" }, { id: "old", ...CLOSED, vendor_account: "old@example.test" }])} />));
+      await invoke(findByAttribute(host, "data-inactive-line", "1")!, "onClick");
+      await invoke(findByAttribute(host, "aria-label", "Edit plan period · old@example.test")!, "onClick");
+      expect(edits).toEqual(["old"]);
+      expect(picks).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
+  });
+
   const archived = cards([{ id: "codex2", vendor_account: "account_0001@example.test", ...CLOSED }])[0]!;
 
   it("is a full selection, exactly like an active card", async () => {

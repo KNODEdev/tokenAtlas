@@ -455,7 +455,9 @@ export interface RosterAccount {
   label: string;
   capabilities: AccountCapabilities;
   has_gauge: boolean;
-  /** False once every era of this subscription is closed — server-side, never inferred here. */
+  /** Plan confirmed by an account meter after the last recorded plan period. */
+  continued_plan?: string;
+  /** Current subscription status, resolved by the server. */
   active: boolean;
   /** Vendor account (billing e-mail/fingerprint): declared era first, latest probe observation otherwise. */
   vendor_account: string | null;

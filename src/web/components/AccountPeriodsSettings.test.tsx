@@ -603,6 +603,17 @@ describe("AccountPeriodsSettings", () => {
     } finally { await cleanup(rendered); }
   });
 
+  test("Settings shows the plan confirmed after the last declared period for the selected Codex account", async () => {
+    const data = fixture();
+    data.planPeriods.push(plan({ id: 14, provider: "codex", account: "codex1", plan: "pro",
+      from: "2026-08-01", until: "2026-09-01", origin: "declared" }));
+    const rendered = await render(data, "all", [], undefined, { selectAccount: "codex1", continuedCodexPlans: new Map([["codex1", "pro"]]) });
+    try {
+      expect(fact(rendered.host, "plan")).toContain("Pro");
+      expect(findButton(rendered.host, "account_0004@example.test").className).not.toContain("is-quiet");
+    } finally { await cleanup(rendered); }
+  });
+
   test("accounts without any period are folded, and computer bars show their dates with the basis as outline", async () => {
     const data = fixture();
     data.accounts.push({ provider: "gemini", id: "gemini-1", label: "account_0000@example.test", current: false });

@@ -166,7 +166,7 @@ function editOf(draft: Draft, revision: string, remove: boolean): PeriodEdit {
 }
 
 /** Settings' additions to the account card: a link's account and the sections under the timeline. */
-export type AccountCardExtras = Pick<Parameters<typeof AccountPeriodGroups>[0], "selectAccount" | "accountSections" | "requestedSection" | "allAccountsSections">;
+export type AccountCardExtras = Pick<Parameters<typeof AccountPeriodGroups>[0], "continuedCodexPlans" | "selectAccount" | "accountSections" | "requestedSection" | "allAccountsSections">;
 /** `focus` narrows the card to one account's history, as the Overview drawer shows it. */
 export function AccountPeriodsSettings({ provider, providerAliases, focus = null, extras }: { provider: string; providerAliases: string[]; focus?: string | null; extras?: AccountCardExtras }) {
   const { t } = useI18n();

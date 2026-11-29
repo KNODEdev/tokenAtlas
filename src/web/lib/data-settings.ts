@@ -1,5 +1,7 @@
+import type { ScreenId } from "./screens";
+
 export interface DataSettingsTarget {
-  returnScreen?: "capacity" | "models" | "model-traffic" | "model-cost" | "periods";
+  returnScreen?: ScreenId;
   area: "rates" | "subscriptions" | "periods" | "data" | "cadence" | "windows";
   account: string;
   cycle?: { start: string; end: string };

@@ -121,6 +121,7 @@ export function SubscriptionRail({
   cards,
   selected,
   onSelect,
+  onEditPeriod,
   width = SUBS_RAIL_W,
   headerHeight = 52,
   compact = false,
@@ -129,6 +130,7 @@ export function SubscriptionRail({
   cards: RosterCard[];
   selected: string;
   onSelect: (id: string) => void;
+  onEditPeriod?: (id: string) => void;
   width?: number;
   headerHeight?: number;
   /** Smaller desktop screens: each row keeps name, account, percentage, pace and meter. */
@@ -191,7 +193,7 @@ export function SubscriptionRail({
             : productName(key) }))} />
       </div>
       <div className="rail-groups">
-        <GroupedCards cards={visibleCards} selected={selected} onSelect={onSelect} vendor={activeVendor} order={order} />
+        <GroupedCards cards={visibleCards} selected={selected} onSelect={onSelect} onEditPeriod={onEditPeriod} vendor={activeVendor} order={order} />
         {!visibleCards.some(card => card.vendor !== "all" && (activeVendor === "all" || card.group === activeVendor)) &&
           <div className="rail-empty">{t("All accounts in this view are hidden. Restore them in subscription settings.", "Wszystkie konta w tym widoku są ukryte. Przywróć je w ustawieniach subskrypcji.")}</div>}
       </div>
@@ -207,12 +209,13 @@ function GroupedCards({
   cards,
   selected,
   onSelect,
-  vendor, order,
+  onEditPeriod, vendor, order,
 }: {
   cards: RosterCard[];
   selected: string;
   onSelect: (id: string) => void;
   vendor: string;
+  onEditPeriod?: (id: string) => void;
   order: string[];
 }) {
   const { t } = useI18n();
@@ -222,6 +225,9 @@ function GroupedCards({
     return sorted.map((c) => <div key={c.id} data-subscription={c.id}>
       {c.active ? <SubscriptionCard card={c} selected={c.id === selected} onSelect={onSelect} />
         : <InactiveSubscriptionCard card={c} selected={c.id === selected} onSelect={onSelect} />}
+      {onEditPeriod && c.vendor !== "all" && <button type="button" className="ui-link-button sub-period-link"
+        aria-label={t("Edit plan period", "Edytuj okres planu") + " · " + subscriptionName(c)}
+        onClick={() => onEditPeriod(c.id)}>{t("Edit plan period", "Edytuj okres planu")}</button>}
     </div>);
   };
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -285,7 +291,7 @@ export function InactiveGroupLine({
   const { t } = useI18n();
   return (
     <button type="button" data-inactive-line={count} onClick={onToggle} className="rail-inactive-line" aria-expanded={expanded}
-      title={t("Subscriptions with closed eras. Click to show their history. Selection works like an active subscription.", "Subskrypcje z zamkniętymi erami. Kliknij, żeby pokazać ich historię. Wybór działa jak dla aktywnej.")}>
+      title={t("Show inactive subscriptions and their history.", "Pokaż nieaktywne subskrypcje i ich historię.")}>
       <span>{expanded ? "−" : "+"}</span>
       <span>{inactiveCountLabel(count)}</span>
     </button>
@@ -309,7 +315,7 @@ export function InactiveSubscriptionCard({
   const range = `${ISO_DAY(card.firstSeen)} → ${ISO_DAY(card.lastSeen)}`;
   return (
     <button type="button" data-inactive-card={card.id} onClick={() => onSelect(card.id)} className="sub-card is-inactive" aria-pressed={selected}
-      title={`${t("Inactive subscription. All eras are closed.", "Subskrypcja nieaktywna. Wszystkie ery zamknięte.")} ${t("Observed", "Obserwowana")} ${range}, ${card.cycleCount} ${t("cycles", "cykli")}. ${t("Click to open its history.", "Kliknij, żeby przejść do jej historii.")}`}>
+      title={`${t("Observed", "Obserwowana")} ${range}, ${card.cycleCount} ${t("cycles", "cykli")}. ${t("Click to open its history.", "Kliknij, żeby przejść do jej historii.")}`}>
       <div className="sub-card-row">
         <span className="sub-card-dot" style={{ background: providerColor(card.vendor) }} />
         <span className="sub-card-name" title={`${subscriptionName(card)} · ${card.id}`}>{productName(card.vendor)}</span>

@@ -29,6 +29,7 @@
   display: block; width: 100%; min-width: 0; text-align: left; background: transparent; border: 0; border-top: var(--rule);
   padding: var(--s-6) var(--s-7); cursor: pointer; font-family: var(--font-sans); color: var(--text); line-height: 1.45;
 }
+.sub-period-link { margin: 0 var(--s-6) var(--s-3); font-size: var(--fs-3); }
 .sub-card:hover { background: var(--raised); }
 /* The rails' selection is a neutral band (user 2026-10-10): a sea-blue wash this large read as a second colour. */
 .sub-card[aria-pressed="true"] { background: var(--band); }

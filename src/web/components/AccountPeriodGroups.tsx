@@ -170,7 +170,7 @@ function serverPending(entries: readonly BillingCyclesAccount[]): BillingCyclesP
     .sort((a, b) => Number(moves(b)) - Number(moves(a)) || at(a) - at(b))[0] ?? null;
 }
 
-export function AccountPeriodGroups({ accounts, timelines, plans, providers, providerLabel, renderSources, onPlanPeriod, onSourcePeriod, addPlan, editing, focus = null, priceCoverage, onPriceGap, selectAccount = null, accountSections, requestedSection = null, allAccountsSections, billingCycles, billingPending = null, onCycle, onRemovePlan }: {
+export function AccountPeriodGroups({ accounts, timelines, plans, providers, providerLabel, renderSources, onPlanPeriod, onSourcePeriod, addPlan, editing, continuedCodexPlans, focus = null, priceCoverage, onPriceGap, selectAccount = null, accountSections, requestedSection = null, allAccountsSections, billingCycles, billingPending = null, onCycle, onRemovePlan }: {
   accounts: AccountPeriodsView["accounts"]; timelines: SourceTimeline[]; plans: PlanPeriodRow[]; providers: string[];
   providerLabel: (provider: string) => string;
   renderSources: (timelines: SourceTimeline[], unknown?: boolean) => ReactNode;
@@ -178,6 +178,7 @@ export function AccountPeriodGroups({ accounts, timelines, plans, providers, pro
   onSourcePeriod: (source: PeriodSource, row: TimelineRow, shift?: PeriodShift) => void;
   addPlan: (provider: string, account: string) => void;
   editing: boolean;
+  continuedCodexPlans?: ReadonlyMap<string, string>;
   /** One account's history only (the Overview drawer): no account list and no unassigned sources. */
   focus?: string | null;
   /** Settings only: which days of each priced subscription lack a plan price. */
@@ -201,7 +202,12 @@ export function AccountPeriodGroups({ accounts, timelines, plans, providers, pro
 }) {
   const { t } = useI18n();
   const [now] = useState(Date.now);
-  const status = (group: AccountGroup) => currentPlan(group.plans, now) ? 0 : group.plans.length ? 1 : 2;
+  const continuedPlan = (group: AccountGroup) => {
+    if (group.provider !== "codex" || !continuedCodexPlans) return null;
+    const plans = new Set(group.aliases.map(id => continuedCodexPlans.get(id)).filter(Boolean));
+    return plans.size === 1 ? [...plans][0] : null;
+  };
+  const status = (group: AccountGroup) => (currentPlan(group.plans, now) || continuedPlan(group)) ? 0 : group.plans.length ? 1 : 2;
   const groups = groupAccountPeriods(accounts, timelines, plans)
     .sort((a, b) => a.provider.localeCompare(b.provider) || status(a) - status(b) || a.label.localeCompare(b.label));
   const wanted = selectAccount
@@ -229,6 +235,8 @@ export function AccountPeriodGroups({ accounts, timelines, plans, providers, pro
     const active = currentPlan(group.plans, now);
     if (active) return planName(active, group.provider);
     if (effectivePlanRows(group.plans).some((part) => start(part.from) <= now && now < end(part.until))) return t("Conflicting readings", "Sprzeczne odczyty");
+    const confirmed = continuedPlan(group);
+    if (confirmed) return planName(confirmed, group.provider);
     return group.plans.length ? t("Inactive", "Nieaktywny") : t("Plan not established", "Plan nieustalony");
   };
   const day = (ms: number) => new Date(ms).toLocaleDateString(t("en-GB", "pl-PL"), { day: "2-digit", month: "2-digit", timeZone: "UTC" });

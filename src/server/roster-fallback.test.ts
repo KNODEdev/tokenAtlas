@@ -67,6 +67,15 @@ test("one preparing account takes its last ready card; the other accounts stay c
   expect(((await whole.json()) as { accounts: unknown[] }).accounts).toEqual(next.accounts);
 });
 
+test("pending Codex totals do not replace the new activity decision with a cached one", async () => {
+  const fallback = createRosterFallback();
+  const old = { ...card("codex", "seat", 4), active: false, plan: "plus" };
+  await fallback.respond(KEY, "db", roster([old]));
+  const pending = { ...placeholder("codex", "seat"), active: true, plan: "pro", continued_plan: "pro" };
+  const response = await fallback.respond(KEY, "db", roster([pending], [{ vendor: "codex", id: "seat" }]));
+  expect((await response.json()).accounts).toEqual([{ ...old, active: true, plan: "pro", continued_plan: "pro" }]);
+});
+
 test("an account never seen ready stays a placeholder, still marked stale so the page asks again", async () => {
   const fallback = createRosterFallback();
   const response = await fallback.respond(KEY, "db",

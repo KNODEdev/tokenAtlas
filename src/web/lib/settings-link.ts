@@ -7,7 +7,7 @@ export type SettingsTab = "accounts" | "computers" | "pricing";
  * area still names a place: the tab, the open account section or the price-list view it now lives in.
  */
 export type SettingsRequest = SettingsTab | "sources" | DataSettingsTarget["area"] | "plans";
-export type AccountSettingsSection = "price" | "promotions" | "rhythm" | "windows";
+export type AccountSettingsSection = "subscription" | "price" | "promotions" | "rhythm" | "windows";
 export interface SettingsPlace {
   tab: SettingsTab;
   /** Accounts: the per-account sections to open. */
@@ -20,7 +20,8 @@ export interface SettingsPlace {
 
 export function settingsPlace(request: SettingsRequest): SettingsPlace {
   switch (request) {
-    case "accounts": case "periods": return { tab: "accounts" };
+    case "accounts": return { tab: "accounts" };
+    case "periods": return { tab: "accounts", sections: ["subscription"] };
     // The old Subscriptions tab held the price table and the promotions editor of the linked subscription.
     case "subscriptions": return { tab: "accounts", sections: ["price", "promotions"] };
     case "cadence": return { tab: "accounts", sections: ["rhythm"] };

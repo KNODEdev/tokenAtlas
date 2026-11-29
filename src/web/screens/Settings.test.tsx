@@ -68,7 +68,7 @@ describe("Settings tabs", () => {
   it("maps every area of the seven earlier tabs to its new place", () => {
     expect(settingsPlace("sources")).toEqual({ tab: "computers" });
     expect(settingsPlace("data")).toEqual({ tab: "computers", data: true });
-    expect(settingsPlace("periods")).toEqual({ tab: "accounts" });
+    expect(settingsPlace("periods")).toEqual({ tab: "accounts", sections: ["subscription"] });
     expect(settingsPlace("subscriptions")).toEqual({ tab: "accounts", sections: ["price", "promotions"] });
     expect(settingsPlace("windows")).toEqual({ tab: "accounts", sections: ["windows"] });
     expect(settingsPlace("cadence")).toEqual({ tab: "accounts", sections: ["rhythm"] });

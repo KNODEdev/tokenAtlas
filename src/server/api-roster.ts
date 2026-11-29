@@ -1,4 +1,6 @@
 import { isCodexWindowMinutes } from "../shared/codex-counters";
+import { windowActiveAt } from "../shared/window-activity";
+import { looksLikeNoPlan } from "../shared/period-end";
 import { codexProbeAdapter } from "../providers/adapters/codex";
 import { claudeProbeAdapter } from "../providers/adapters/claude";
 import { geminiProbeAdapter, loadPool, latestGeminiState, fingerprintCollisions } from "../providers/adapters/gemini";
@@ -327,6 +329,17 @@ function readRoster(ctx: AppContext, url: URL): Response {
   const cards = readCardHistories(ctx.sqlite);
   const activity = cardSubscriptionActivity(cards, storedCycles(ctx.sqlite));
   const stateRows = latestAccountState(ctx);
+  // A session meter can keep reporting usage while the periodic probe is offline.
+  const currentReadings = new Map<string, { ts: string; plan: string }>();
+  const consider = (account: string, ts: string, plan: string | null | undefined) => {
+    if (!plan || looksLikeNoPlan(plan) || !(Date.parse(ts) <= nowMs)) return;
+    const key = account.toLowerCase(), previous = currentReadings.get(key);
+    if (!previous || Date.parse(previous.ts) < Date.parse(ts)) currentReadings.set(key, { ts, plan });
+  };
+  for (const row of stateRows) {
+    if (row.limit_id === "codex" && row.resets_at_iso && nowMs < Date.parse(row.resets_at_iso))
+      consider(row.account, row.ts, row.plan_type);
+  }
   const codexSubscriptions = distinctSubscriptions(ctx).filter(
     (entry) => (entry.vendor || "codex") === "codex"
   );
@@ -343,6 +356,11 @@ function readRoster(ctx: AppContext, url: URL): Response {
         const register = readCodexLimitWindows(ctx.sqlite, sub.id, accountWindowMinutes);
         // One window before the tail gives the first card its change against the previous cycle.
         const tail = register.slice(-12);
+        for (const window of tail) {
+          if (!windowActiveAt(window, nowMs)) continue;
+          const reading = window.readings.findLast(r => (r.source === "probe" || r.source === "session") && r.plan && Date.parse(r.ts) <= nowMs);
+          if (reading) consider(sub.id, reading.ts, reading.plan);
+        }
         const sums = readWindowSums(ctx.sqlite, "codex", sub.id, codexLimitCounter(accountWindowMinutes), tail, ["cycle", "rail", "readings"]);
         // The card shows the newest window's pools; the window before it is read only to measure its first change.
         const newest = tail.at(-1), pools = windowCreditPools(ctx, "codex", sub.id, tail.slice(-2));
@@ -554,8 +572,8 @@ function readRoster(ctx: AppContext, url: URL): Response {
   const observedAccounts = observedVendorAccounts(ctx);
   const declaredSubs = ctx.accounts.subscriptions || [];
   const nowIso = new Date(nowMs).toISOString();
-  // A subscription whose last plan period has ended is inactive; the table holds a few dozen rows.
-  let planActive: (provider: string, subject: string) => boolean | null = () => null;
+  // The period history is small. Meter evidence affects today's status only.
+  let planActive: ReturnType<typeof planActivityAt> = () => null;
   try { planActive = planActivityAt(loadPeriods(ctx.sqlite, PLAN_PERIODS), nowIso); }
   catch (error) { console.warn("[roster] plan periods unreadable; activity falls back to eras:", error instanceof Error ? error.message : error); }
   const accountsWithCapabilities = mergeRosterAccounts(accounts).map((account) => {
@@ -567,8 +585,12 @@ function readRoster(ctx: AppContext, url: URL): Response {
     const declaredAccount = declaredVendorAccount(declaredSubs, id, nowIso);
     const observedAccount = observedAccounts.get(id.toLowerCase()) ?? null;
     const discovered = (provider === "codex" ? ctx.codexDiscovery?.accounts : ctx.vendorDiscovery?.accounts)?.find(a => a.id.toLowerCase() === id.toLowerCase());
+    const reading = provider === "codex" ? currentReadings.get(id.toLowerCase()) : undefined;
+    const periodActive = provider ? planActive(provider, id) : null;
+    const continued = periodActive === false && reading && planActive("codex", id, reading.ts) ? reading : null;
     const era = {
-      active: (provider ? planActive(provider, id) : null) ?? (discovered ? discovered.current : (() => {
+      ...(continued ? { continued_plan: continued.plan } : {}),
+      active: continued ? true : periodActive ?? (discovered ? discovered.current : (() => {
         const metadata = declaredSubs.find(s => s.id.toLowerCase() === id.toLowerCase());
         return metadata?.status ? metadata.status === "active" : ctx.eras.entriesOf(id).some(entry => !entry.until);
       })()),
@@ -590,7 +612,7 @@ function readRoster(ctx: AppContext, url: URL): Response {
     return {
       ...account,
       ...era,
-      plan: row.live?.plan_type ?? account.plan,
+      plan: continued?.plan ?? row.live?.plan_type ?? account.plan,
       capabilities: {
         ...capabilities,
         hasSecondWindow:

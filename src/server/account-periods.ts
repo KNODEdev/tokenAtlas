@@ -1,5 +1,5 @@
 import { normEraKey, normEraVendor } from "./eras";
-import { canonicalPeriodPlan, endOpenDeclarations, respectDeclaredEnds } from "../shared/period-end";
+import { canonicalPeriodPlan, endOpenDeclarations, isNoPlan, respectDeclaredEnds } from "../shared/period-end";
 
 /**
  * Dated periods: "for subject S, from instant A until instant B, the value was V". One
@@ -175,12 +175,20 @@ export function effectivePlanPeriods<P extends IndexedPeriod = DatedPeriod>(peri
 
 /**
  * Whether an account has a plan at `at`. Null when the account has no plan history, so the caller keeps
- * its older signal; a history whose last plan has ended means the subscription is no longer active.
+ * its older signal. A reading from a still-current window can confirm activity after the last period.
  * Plan names are compared in catalog form, so a declared "pro" ends an observed "default_claude_ai" run.
  */
-export function planActivityAt(periods: readonly DatedPeriod[], at: string): (provider: string, subject: string) => boolean | null {
+export function planActivityAt(periods: readonly DatedPeriod[], at: string): (provider: string, subject: string, readingAt?: string) => boolean | null {
   const index = buildPeriodIndex(effectivePlanPeriods(periods).map((period) => ({ ...period, value: canonicalPeriodPlan(period.value) })));
-  return (provider, subject) => index.periodsOf(provider, subject).length ? index.resolve(provider, subject, at).value !== null : null;
+  return (provider, subject, readingAt) => {
+    const rows = index.periodsOf(provider, subject);
+    if (!rows.length) return null;
+    const resolved = index.resolve(provider, subject, at);
+    if (resolved.value !== null) return !isNoPlan(resolved.value);
+    if (!readingAt || resolved.basis === "gap") return false;
+    const reading = Date.parse(readingAt);
+    return reading <= Date.parse(at) && rows.every(row => row.until !== null && Date.parse(row.until) <= reading);
+  };
 }
 
 /**

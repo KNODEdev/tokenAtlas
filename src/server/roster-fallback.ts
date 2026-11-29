@@ -72,6 +72,9 @@ export function createRosterFallback(now: () => number = Date.now) {
       const ready = cards.get(accountKey(row.vendor, row.id));
       if (!ready) return row;
       preparedAt = Math.min(preparedAt, ready.builtAt);
+      if (row.vendor === "codex" && typeof row.active === "boolean") {
+        return { ...ready.row, active: row.active, continued_plan: row.continued_plan, plan: row.plan ?? ready.row.plan };
+      }
       return ready.row;
     });
     const present = new Set(accounts.map(row => accountKey(row?.vendor, row?.id)));

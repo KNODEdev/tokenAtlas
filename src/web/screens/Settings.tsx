@@ -60,7 +60,7 @@ function orderedGroups(catalog: PlansCatalog): CatalogProviderGroup[] {
 }
 /** Links that name an account land on that account in Accounts. */
 const ACCOUNT_AREAS = new Set<DataSettingsTarget["area"]>(["periods", "subscriptions", "cadence", "windows"]);
-export function Settings(props: ScreenProps) {
+export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMap<string, string> }) {
   const { t } = useI18n();
   const [initial] = useState(() => settingsPlace(props.dataSettings?.area ?? peekSettingsTab() ?? "accounts"));
   const [tab, setTab] = useState<SettingsTab>(initial.tab);
@@ -143,7 +143,7 @@ export function Settings(props: ScreenProps) {
       data-settings-tab={tab}
     >
       {localTarget && (tab !== "computers" || localTarget.area === "data") && <div className="capacity-history-info" role="status">
-        <span>{localTarget.account} · {localTarget.since ?? "—"} — {localTarget.until ?? "—"} UTC{localTarget.issue ? ` · ${localTarget.issue}` : ""}</span>
+        <span>{localTarget.account}{(localTarget.since || localTarget.until) && ` · ${localTarget.since ?? "—"} — ${localTarget.until ?? "—"} UTC`}{localTarget.issue ? ` · ${localTarget.issue}` : ""}</span>
         {props.returnFromSettings && <button type="button" onClick={props.returnFromSettings}>{t("Return to analysis and recalculate", "Wróć do analizy i przelicz")}</button>}
       </div>}
       <div
@@ -197,6 +197,7 @@ export function Settings(props: ScreenProps) {
       {tab === "accounts" && <>
         {plansState.error && <ErrorState message={plansState.error} onRetry={plansState.reload} />}
         <AccountPeriodsSettings provider={provider} providerAliases={providerAliases} extras={{
+          continuedCodexPlans: props.continuedCodexPlans,
           selectAccount: accountTarget?.account ?? null,
           accountSections: (account) => accountSectionTabs({ account, subscriptions, asOf, onAsOf: setAsOf, target: accountTarget, t }),
           requestedSection: sectionRequest,

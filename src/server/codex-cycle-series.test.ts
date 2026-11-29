@@ -197,6 +197,27 @@ test("breakdown totals expose whole and reading-span ratios with identical store
   } finally { trace.mockRestore(); }
 });
 
+test("a session meter after the declared end keeps its Codex account active through the current window", async () => {
+  const db = database(), ctx = context(db);
+  prepareProbeReaderFixture(db, sources, row => row.subject, false);
+  db.query(`INSERT INTO plan_periods(provider,account,plan,from_ts,until_ts,origin,evidence)
+    VALUES('codex','codex1','pro','2026-08-15','2026-09-15','declared','fixture')`).run();
+  db.query(`UPDATE limit_windows SET readings=json_set(readings,'$[1].plan','pro','$[1].source','session')
+    WHERE provider='codex' AND account='codex1' AND reset_ts='2026-09-22T00:00:00.000Z'`).run();
+  const cardAt = async (at: string) => {
+    const clock = spyOn(Date, "now").mockReturnValue(Date.parse(at));
+    try {
+      const response = await handleRoster(ctx, new URL("http://test/api/roster?window=10080"));
+      return ((await response.json()) as { accounts: Array<{ id: string }> }).accounts.find(row => row.id === "codex1");
+    } finally { clock.mockRestore(); }
+  };
+  expect(await cardAt("2026-09-15T12:00Z")).toMatchObject({ active: false });
+  expect(await cardAt("2026-09-17")).toMatchObject({ active: true, continued_plan: "pro", preparing: true });
+  settle(db);
+  expect(await cardAt("2026-09-17")).toMatchObject({ active: true, plan: "pro" });
+  expect(await cardAt("2026-09-22")).toMatchObject({ active: false });
+});
+
 test("an account without stored sums marks itself preparing instead of the whole card list", async () => {
   const db = database();
   const ctx = context(db);
