@@ -25,6 +25,7 @@ test("provider markers isolate edits and derive dated API changes without assert
       ["model:release:gemini-4-argon", "2026-10-13", true],
       ["model:release:gemini-4-carbon", "2026-11-10", true],
       ["model:release:gemini-4-hydrogen", "2026-11-12", true],
+      ["model:release:gemini-4-neon", "2026-11-18", true],
     ]);
     const price = claude.automatic.find(m => m.id.startsWith("price:"))!;
     expect(price.day).toBe("2026-08-11"); expect(price.note).toContain("Impact on subscription allowance: unverified");
@@ -37,6 +38,7 @@ test("provider markers isolate edits and derive dated API changes without assert
     expect(codex.automatic.filter(m => m.id.startsWith("model:release:")).map(m => [m.id, m.day, m.visible])).toEqual([
       ["model:release:gpt-6.2-astra", "2026-11-17", true],
       ["model:release:gpt-6.2-sol", "2026-11-17", true],
+      ["model:release:gpt-6.3-astra", "2026-12-11", true],
     ]);
     expect((await read("grok")).automatic).toHaveLength(0);
   } finally { db.close(); fs.rmSync(root, { recursive: true, force: true }); }

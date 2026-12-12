@@ -21,6 +21,12 @@ test("Claude Fable 5.2 and Mythos 5.2 have standard and fast rates", () => {
   expect(priceSubscriptionEvent(card, claude, event).amount).toBeCloseTo((8 + 0.2 + 10 + 16 + 40) / 1000, 12);
 });
 
+test("Claude Sonnet 5.5 cache reads drop to $0.10 from 2026-10-07", () => {
+  const rates = { in_uncached: 2, in_cache_write_5m: 2.5, in_cache_write_1h: 4, out_total: 10 };
+  expect(getClaudeRate(card, "claude-sonnet-5-5", "2026-10-06", "standard")).toEqual({ ...rates, in_cache_read: 0.2 });
+  expect(getClaudeRate(card, "claude-sonnet-5-5", "2026-10-07", "standard")).toEqual({ ...rates, in_cache_read: 0.1 });
+});
+
 test("Gemini 4 Hydrogen uses its paid tier and Argon and Carbon change rates on 2026-12-01", () => {
   const gemini = subscriptionAccountingAdapter("gemini");
   const call = (model: string, ts: string): SubscriptionEvent => ({ account: null, account_key: null, source: "gemini/fixture", identity: "fixture",
@@ -33,5 +39,7 @@ test("Gemini 4 Hydrogen uses its paid tier and Argon and Carbon change rates on 
   for (const day of ["2026-11-12", "2026-12-01"]) {
     expect(priceSubscriptionEvent(card, gemini, call("gemini-4-hydrogen", day + "T12:00:00Z")).amount)
       .toBeCloseTo((1.5 + 0.075 + 7.5) / 1000, 12);
+    expect(priceSubscriptionEvent(card, gemini, call("gemini-4-neon", day + "T12:00:00Z")).amount)
+      .toBeCloseTo((3 + 0.15 + 15) / 1000, 12);
   }
 });

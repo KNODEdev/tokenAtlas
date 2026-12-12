@@ -32,6 +32,7 @@
       "GPT-6 Sol and Luna rules start at their 2026-09-22 launch; OpenAI announced these launch prices as permanent, so no earlier vector is reconstructed. GPT-6.1 Sol rules start at its 2026-09-29 launch (API changelog). GPT-6.1 Terra rules start at its 2026-10-26 launch (API changelog), confirmed by the owner on 2026-10-27.",
       "All GPT-6 and GPT-5.6 models have separate Standard/Fast API rules and per-request long-context rates. Other unsupported API model/basis pairs remain unpriced.",
       "GPT-6.2 Astra and Sol rules start at their 2026-11-17 launch. Ultrafast has distinct rates and is outside this Standard/Fast card.",
+      "GPT-6.3 Astra rules start at its 2026-12-11 launch (ChatGPT, Codex and API). Fast is 2x for credits and API; the model has no Ultrafast mode, so Ultrafast events stay unpriced.",
       "2026-09-11 audit: historical reference vectors split on 2026-07-30 (Terra/Luna API and credits) and 2026-08-21 (Sol API). Earlier vectors are reconstructed from documented reductions; historical mode/long-context premiums and Sol cache pricing remain reference assumptions (confidence=user). Day boundaries use UTC because official notices do not give an exact change time.",
       "Sol credit pricing: current 100/10/500 is confirmed, but its historical change date and prior vector are not established here. The existing retrospective credit reference is retained, not certified as historically billed. The Sol promotion has no confirmed end date; at least November 21 is not an end boundary."
     ],
@@ -141,6 +142,44 @@
         "sources": [
           "https://learn.chatgpt.com/docs/pricing#token-rates",
           "https://learn.chatgpt.com/docs/whats-new#november-17-2026"
+        ],
+        "confidence": "official",
+        "rates": {
+          "in_uncached": 200,
+          "in_cache_read": 10,
+          "out_total": 1000
+        },
+        "multiplier": 2
+      },
+      {
+        "id": "gpt-6.3-astra-credits-standard-20261211",
+        "model": "gpt-6.3-astra",
+        "billing_basis": "chatgpt_credits",
+        "speed": "standard",
+        "valid_from": "2026-12-11",
+        "verified_at": "2026-12-12",
+        "sources": [
+          "https://learn.chatgpt.com/docs/pricing#token-rates",
+          "https://learn.chatgpt.com/codex/whats-new#december-11-2026"
+        ],
+        "confidence": "official",
+        "rates": {
+          "in_uncached": 200,
+          "in_cache_read": 10,
+          "out_total": 1000
+        },
+        "multiplier": 1
+      },
+      {
+        "id": "gpt-6.3-astra-credits-fast-20261211",
+        "model": "gpt-6.3-astra",
+        "billing_basis": "chatgpt_credits",
+        "speed": "fast",
+        "valid_from": "2026-12-11",
+        "verified_at": "2026-12-12",
+        "sources": [
+          "https://learn.chatgpt.com/docs/pricing#speed-multipliers",
+          "https://learn.chatgpt.com/codex/whats-new#december-11-2026"
         ],
         "confidence": "official",
         "rates": {
@@ -672,6 +711,68 @@
           "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
           "https://developers.openai.com/api/docs/pricing",
           "https://developers.openai.com/api/docs/changelog#november-2026"
+        ],
+        "confidence": "official",
+        "rates": {
+          "in_uncached": 16,
+          "in_cache_read": 0.8,
+          "in_cache_write": 20,
+          "out_total": 80
+        },
+        "multiplier": 1,
+        "long_context": {
+          "above_input_tokens": 272000,
+          "rates": {
+            "in_uncached": 32,
+            "in_cache_read": 1.6,
+            "in_cache_write": 40,
+            "out_total": 120
+          }
+        },
+        "note": "Cache writes use the 30-minute retention rate."
+      },
+      {
+        "id": "gpt-6.3-astra-api-standard-20261211",
+        "model": "gpt-6.3-astra",
+        "billing_basis": "api_equivalent_usd",
+        "speed": "standard",
+        "valid_from": "2026-12-11",
+        "verified_at": "2026-12-12",
+        "sources": [
+          "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "https://developers.openai.com/api/docs/pricing",
+          "https://developers.openai.com/api/docs/changelog"
+        ],
+        "confidence": "official",
+        "rates": {
+          "in_uncached": 8,
+          "in_cache_read": 0.4,
+          "in_cache_write": 10,
+          "out_total": 40
+        },
+        "multiplier": 1,
+        "long_context": {
+          "above_input_tokens": 272000,
+          "rates": {
+            "in_uncached": 16,
+            "in_cache_read": 0.8,
+            "in_cache_write": 20,
+            "out_total": 60
+          }
+        },
+        "note": "Cache writes use the 30-minute retention rate."
+      },
+      {
+        "id": "gpt-6.3-astra-api-fast-20261211",
+        "model": "gpt-6.3-astra",
+        "billing_basis": "api_equivalent_usd",
+        "speed": "fast",
+        "valid_from": "2026-12-11",
+        "verified_at": "2026-12-12",
+        "sources": [
+          "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "https://developers.openai.com/api/docs/pricing",
+          "https://developers.openai.com/api/docs/changelog"
         ],
         "confidence": "official",
         "rates": {
@@ -2241,6 +2342,7 @@
         "claude-fable-5-1 and claude-mythos-5-1 read cache at 0.025x base input ($0.25/MTok), not the 0.1x every other model uses (platform.claude.com/docs/en/about-claude/pricing, 2026-09-20).",
         "claude-opus-4-5-20251101 and claude-sonnet-4-5-20250929 are dated ids the index carries; lookup is exact-match, so they need their own entry at the undated release's rates.",
         "claude-sonnet-5-5 ($2/$10, 5m write $2.50, 1h write $4, cache read $0.20; no fast mode) is from platform.claude.com/docs/en/about-claude/pricing, verified 2026-10-06.",
+        "claude-sonnet-5-5 cache read drops from $0.20 to $0.10 per MTok (0.05x input); writes and other rates unchanged. The release note is dated 2026-10-07 with no effective time, so the new rate applies from that UTC day. Source: platform.claude.com/docs/en/release-notes/overview#october-7-2026 and /docs/en/models/sonnet-5-5/overview, verified 2026-12-12.",
         "claude-haiku-5-5 launched 2026-10-07: prompts up to 100,000 total input tokens cost $0.10/$0.50, cache read $0.01, writes 5m $0.125 / 1h $0.20 per MTok; strictly above 100,000 all categories cost 5x. Prompt length includes cache reads and writes. Source: https://platform.claude.com/docs/en/models/haiku-5-5/overview and https://platform.claude.com/docs/en/about-claude/pricing, verified 2026-10-13.",
         "claude-fable-5-2 and claude-mythos-5-2: $8 input / $40 output, 5m write $10, 1h write $16, cache read $0.20 (0.025x input); fast mode $16/$80 with the same cache multipliers (read $0.40, 5m $20, 1h $32); full 1M context at standard rates. First local use 2026-11-09. Source: platform.claude.com/docs/en/about-claude/pricing, verified 2026-11-11."
       ],
@@ -2397,7 +2499,15 @@
           "in_cache_read": 0.2,
           "in_cache_write_5m": 2.5,
           "in_cache_write_1h": 4.0,
-          "out_total": 10.0
+          "out_total": 10.0,
+          "until": "2026-10-06",
+          "after": {
+            "in_uncached": 2,
+            "in_cache_read": 0.1,
+            "in_cache_write_5m": 2.5,
+            "in_cache_write_1h": 4,
+            "out_total": 10
+          }
         }
       }
     },
@@ -2586,6 +2696,22 @@
           "verified_at": "2026-11-17",
           "note": "Standard API reference rates since the 2026-11-17 launch. Cache writes use 30-minute retention. Request-level long-context rates are in codex_accounting."
         },
+        "gpt-6.3-astra": {
+          "in_uncached": 8,
+          "in_cache_read": 0.4,
+          "in_cache_write": 10,
+          "out_total": 40,
+          "fast": {
+            "in_uncached": 16,
+            "in_cache_read": 0.8,
+            "in_cache_write": 20,
+            "out_total": 80
+          },
+          "confidence": "official-standard-reference",
+          "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "verified_at": "2026-12-12",
+          "note": "Standard API reference rates since the 2026-12-11 launch, unchanged from GPT-6.2 Astra. Cache writes use 30-minute retention. No Ultrafast mode. Request-level long-context rates are in codex_accounting."
+        },
         "gpt-6.2-sol": {
           "in_uncached": 2,
           "in_cache_read": 0.1,
@@ -2654,7 +2780,7 @@
     },
     "google": {
       "verified": true,
-      "source": "Official Gemini API Standard paid tier for the Flash models (ai.google.dev/gemini-api/docs/pricing and /changelog), verified 2026-10-06; Gemini 4 Argon/Carbon from aistudio.google.com/docs/pricing, verified 2026-11-11. Pro and default entries keep the hand-collected 2026-08-24 rates.",
+      "source": "Official Gemini API Standard paid tier for the Flash models (ai.google.dev/gemini-api/docs/pricing and /changelog), verified 2026-10-06; Gemini 4 Argon/Carbon from aistudio.google.com/docs/pricing, verified 2026-11-11; Gemini 4 Neon verified 2026-12-12. Pro and default entries keep the hand-collected 2026-08-24 rates.",
       "notes": [
         "Antigravity NIE podaje wlasnej ceny generacji - w odroznieniu od groka, ktory zwraca costUsdTicks.",
         "Dolary tego vendora sa wiec API-eq: nasz cennik zastosowany do zmierzonych tokenow. Mowia, ile ten ruch kosztowalby bez abonamentu, nie ile abonament kosztuje.",
@@ -2664,7 +2790,8 @@
         "Flash dates (changelog): 3 Flash Preview launched 2025-12-17, 3.6 Flash GA 2026-07-21, 3.7 Flash GA 2026-08-13 at an introductory price through 2026-12-31, 3.8 Flash GA 2026-09-02. The pricing page states one price per model plus the 2027-01-01 step for 3.6/3.7/3.8; no earlier official price was found, so the current official price applies from each model's first local use (3.8 Flash calls from 2026-08-30 precede its GA date and use the GA price). Vendor entries have no valid_from; only until/after is encoded.",
         "gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash: $0.75 input / $0.075 context caching / $3.75 output through 2026-12-31, then $1.50 / $0.15 / $7.50.",
         "gemini-3-flash prices the gemini-3-flash-* Antigravity variants at the official gemini-3-flash-preview rate: $0.50 input / $0.05 context caching / $3.00 output (text, image, video), with no announced change date.",
-        "gemini-4-argon and gemini-4-carbon (official ids, aistudio.google.com/docs/pricing, verified 2026-11-11): $2.00 input / $0.10 context caching (implicit only) / $10.00 output incl. thinking through 2026-11-30, then $4.00 / $0.20 / $20.00 from 2026-12-01. No prompt-length tiers. Antigravity variants of these names need their own PROXY entries once observed."
+        "gemini-4-argon and gemini-4-carbon (official ids, aistudio.google.com/docs/pricing, verified 2026-11-11): $2.00 input / $0.10 context caching (implicit only) / $10.00 output incl. thinking through 2026-11-30, then $4.00 / $0.20 / $20.00 from 2026-12-01. No prompt-length tiers. Antigravity variants of these names need their own PROXY entries once observed.",
+        "gemini-4-neon (GA 2026-11-18, aistudio.google.com/docs/changelog#11-18-2026): $3.00 input / $0.15 context caching (implicit only) / $15.00 output incl. thinking, no prompt-length tier. From 2026-12-15 gemini-4-argon requests route to gemini-4-carbon at the same Carbon rates. Announced from 2027-01-12: Gemini 4 cache writes at 1.25x input with a 5-minute minimum TTL; not encoded because the Gemini ingest records no cache-write counter."
       ],
       "models": {
         "gemini-4-argon": {
@@ -2690,6 +2817,17 @@
           "source": "https://aistudio.google.com/docs/pricing#gemini-4-hydrogen",
           "verified_at": "2026-11-17",
           "note": "Gemini API Standard paid tier from the 2026-11-12 release. Context caching is implicit only. Output includes thinking tokens."
+        },
+        "gemini-4-neon": {
+          "in_uncached": 3,
+          "in_cache_read": 0.15,
+          "in_cache_write_5m": null,
+          "in_cache_write_1h": null,
+          "out_total": 15,
+          "confidence": "official-standard-reference",
+          "source": "https://aistudio.google.com/docs/pricing#gemini-4-neon",
+          "verified_at": "2026-12-12",
+          "note": "Gemini API Standard paid tier from the 2026-11-18 GA release. No prompt-length tier across the 1M context. Context caching is implicit only. Output includes thinking tokens."
         },
         "gemini-4-carbon": {
           "in_uncached": 2.0,
@@ -3058,6 +3196,11 @@
         "output": 250
       },
       "gpt-6.2-astra": {
+        "input": 200,
+        "cached_input": 10,
+        "output": 1000
+      },
+      "gpt-6.3-astra": {
         "input": 200,
         "cached_input": 10,
         "output": 1000

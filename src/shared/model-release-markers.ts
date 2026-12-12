@@ -11,6 +11,8 @@ export const MODEL_RELEASE_MARKERS: Readonly<Partial<Record<string, readonly Tim
   codex: [
     release("gpt-6.2-astra", "2026-11-17", "GPT-6.2 Astra", gpt62, "accent"),
     release("gpt-6.2-sol", "2026-11-17", "GPT-6.2 Sol", gpt62),
+    release("gpt-6.3-astra", "2026-12-11", "GPT-6.3 Astra",
+      "Public release in ChatGPT, Codex and the API. https://learn.chatgpt.com/codex/whats-new#december-11-2026", "accent"),
   ],
   claude: [
     release("claude-fable-5-2", "2026-11-09", "Claude Fable 5.2", claude52),
@@ -23,6 +25,8 @@ export const MODEL_RELEASE_MARKERS: Readonly<Partial<Record<string, readonly Tim
       "General availability in the Gemini API. https://aistudio.google.com/docs/changelog#11-10-2026"),
     release("gemini-4-hydrogen", "2026-11-12", "Gemini 4 Hydrogen",
       "General availability in the Gemini API. https://aistudio.google.com/docs/changelog#11-12-2026"),
+    release("gemini-4-neon", "2026-11-18", "Gemini 4 Neon",
+      "General availability in the Gemini API. https://aistudio.google.com/docs/changelog#11-18-2026"),
   ],
 };
 
