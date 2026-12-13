@@ -1,4 +1,5 @@
 import { TOKEN_BUCKETS } from "../server/subscription-accounting-adapters";
+import { addDecimalAmounts } from "../shared/decimal-amount";
 
 /**
  * Stored form of the usage price register's measures (`counts`, `quality`, `tokens`).
@@ -27,7 +28,13 @@ export const USAGE_PRICE_WINDOW_TOKEN_KEYS = ["input", "cached", "output"] as co
 /** Register version 7 rebuilt every row, so writers use the compact form; readers still accept the named one. */
 const WRITE_COMPACT = true;
 
-export type StoredReason = { events: string; tokens: string };
+export type StoredReason = { events: string; tokens: string; lower_usd?: string; upper_usd?: string };
+export function addStoredReason(target: StoredReason, incoming: StoredReason): void {
+  target.events = String(BigInt(target.events) + BigInt(incoming.events));
+  target.tokens = String(BigInt(target.tokens) + BigInt(incoming.tokens));
+  for (const field of ["lower_usd", "upper_usd"] as const)
+    if (incoming[field] !== undefined) target[field] = addDecimalAmounts(target[field] ?? "0", incoming[field]);
+}
 export interface StoredAmount {
   exact?: {
     subtotal: { numerator: string; denominator: string; decimal: string | null };
@@ -41,7 +48,7 @@ export type StoredCounts = Record<string, StoredAmount>;
 export type StoredMap = Record<string, string>;
 
 type Counter = string | number;
-type PackedReasons = Record<string, [Counter, Counter]>;
+type PackedReasons = Record<string, [Counter, Counter, string?, string?]>;
 type PackedAmount = Array<Counter | null | PackedReasons>;
 
 /** Counters are decimal integer texts; only a safe one that prints back identically becomes a number. */
@@ -54,7 +61,11 @@ const text = (value: Counter | null | undefined | PackedReasons): string =>
 
 function packAmount(amount: StoredAmount): PackedAmount {
   const reasons: PackedReasons = {};
-  for (const reason in amount.reasons) reasons[reason] = [counter(amount.reasons[reason]!.events), counter(amount.reasons[reason]!.tokens)];
+  for (const [reason, gap] of Object.entries(amount.reasons)) {
+    const pair: PackedReasons[string] = [counter(gap.events), counter(gap.tokens)];
+    if (gap.lower_usd !== undefined) pair.push(gap.lower_usd, gap.upper_usd);
+    reasons[reason] = pair;
+  }
   // Amounts stay decimal text: a JSON number would round them through a double.
   const packed: PackedAmount = [amount.subtotal === "0" ? 0 : amount.subtotal,
     amount.pricedSubtotal === "0" ? 0 : amount.pricedSubtotal === amount.subtotal ? null : amount.pricedSubtotal,
@@ -69,7 +80,8 @@ function unpackAmount(packed: PackedAmount): StoredAmount {
   const reasons: Record<string, StoredReason> = {};
   const stored = packed[6];
   if (stored && typeof stored === "object") {
-    for (const reason in stored) reasons[reason] = { events: text(stored[reason]![0]), tokens: text(stored[reason]![1]) };
+    for (const [reason, [events, tokens, lower_usd, upper_usd]] of Object.entries(stored))
+      reasons[reason] = { events: text(events), tokens: text(tokens), ...(lower_usd !== undefined ? { lower_usd, upper_usd } : {}) };
   }
   return { subtotal, pricedSubtotal: packed[1] === null ? subtotal : text(packed[1]),
     pricedEvents: text(packed[2]), unpricedEvents: text(packed[3]), pricedTokens: text(packed[4]),

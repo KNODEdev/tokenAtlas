@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { FEMTO_PER_NANO, FEMTO_PER_USD, ledgerMoneyDecimal, sqlProvider, USAGE_LEDGER_VERSION, type UsageLedgerProvider } from "./usage-ledger";
+import { FEMTO_PER_NANO, FEMTO_PER_USD, ledgerMoneyDecimal, sqlProvider, TTL_COLUMNS, TTL_LIMBS, ttlBoundsOf,
+  USAGE_LEDGER_VERSION, type UsageLedgerProvider } from "./usage-ledger";
 import { encodeCounts, encodeQuality, encodeTokens, type StoredAmount, type StoredCounts } from "./usage-price-measures";
 import type { UsagePriceDimension } from "./usage-price-totals";
 import { subscriptionRulesDigest } from "./usage-price-totals";
@@ -62,15 +63,16 @@ export function usageLedgerDimensions(db: Database, provider: string): Map<strin
 }
 
 type Measures = Record<string, number | string | null | undefined>;
-function amountOf(row: Measures, prefix: string, reasons: Record<string, [number, number]>): StoredAmount {
+type Reasons = Record<string, StoredAmount["reasons"]>;
+function amountOf(row: Measures, prefix: string, reasons: StoredAmount["reasons"]): StoredAmount {
   const money = (kind: string) => ledgerMoneyDecimal(row[`${prefix}_${kind}_usd`] ?? 0, row[`${prefix}_${kind}_nano`] ?? 0, row[`${prefix}_${kind}_femto`] ?? 0);
   return { subtotal: money("sub"), pricedSubtotal: money("priced"),
     pricedEvents: String(row[`${prefix}_priced_events`] ?? 0), unpricedEvents: String(row[`${prefix}_unpriced_events`] ?? 0),
     pricedTokens: String(row[`${prefix}_priced_tokens`] ?? 0), unpricedTokens: String(row[`${prefix}_unpriced_tokens`] ?? 0),
-    reasons: Object.fromEntries(Object.entries(reasons).map(([reason, [events, tokens]]) => [reason, { events: String(events), tokens: String(tokens) }])) };
+    reasons };
 }
 /** One stored measure row (a day aggregate or a single contribution) in the register's encoded form. */
-function encoded(row: Measures, reasons: Record<string, Record<string, [number, number]>>) {
+function encoded(row: Measures, reasons: Reasons) {
   const counts: StoredCounts = Object.fromEntries(Object.entries(VARIANTS).map(([variant, prefix]) =>
     [variant, amountOf(row, prefix, reasons[variant] ?? {})]));
   return { tokens: encodeTokens(Object.fromEntries(Object.entries(TOKENS).map(([key, column]) => [key, String(row[column] ?? 0)]))),
@@ -84,11 +86,13 @@ const DAY_SUMS = [...Object.values(TOKENS), "tokens_reported", ...QUALITY, ...Ob
 export interface LedgerStoredDay { day: string; dim: string; copy: string | null; calls: number; calls_exact: string; first_ts: string;
   first_key: string; last_ts: string; tokens: string; tokens_reported: string; counts: string; quality: string }
 export function usageLedgerStoredDays(db: Database, provider: string, since: string, until: string): LedgerStoredDay[] {
-  const reasons = new Map<string, Record<string, Record<string, [number, number]>>>();
-  for (const r of db.query(`SELECT day,dim_id,variant,reason,events,tokens FROM usage_ledger_day_reasons WHERE provider=? AND day>=? AND day<=?`)
-    .all(provider, since, until) as Array<{ day: string; dim_id: number; variant: string; reason: string; events: number; tokens: number }>) {
+  const reasons = new Map<string, Reasons>();
+  for (const r of db.query(`SELECT day,dim_id,variant,reason,events,CAST(tokens AS TEXT) tokens,
+      ${TTL_LIMBS.map(column => `CAST(${column} AS TEXT) ${column}`).join(", ")}
+      FROM usage_ledger_day_reasons WHERE provider=? AND day>=? AND day<=?`)
+    .all(provider, since, until) as Array<Measures & { day: string; dim_id: number; variant: string; reason: string; events: number; tokens: string }>) {
     const key = `${r.day}|${r.dim_id}`, byVariant = reasons.get(key) ?? reasons.set(key, {}).get(key)!;
-    (byVariant[r.variant] ??= {})[r.reason] = [r.events, r.tokens];
+    (byVariant[r.variant] ??= {})[r.reason] = { events: String(r.events), tokens: r.tokens, ...ttlBoundsOf(r) };
   }
   // Summed counters and money are read as text: a sum can pass 2^53, which a JS number would round.
   return (db.query(`SELECT day,dim_id,calls,first_ts,first_key,last_ts,${DAY_SUMS.map(column => `CAST(${column} AS TEXT) ${column}`).join(",")}
@@ -139,7 +143,7 @@ export interface LedgerContribution { dim: string; copy: string; ts: string; sou
   tokens: string; tokens_reported: string; counts: string; quality: string }
 const CONTRIBUTION_COLUMNS = ["dim_id", "ts", "source_key", "copy_state", "usage_valid", "eligible", "speed", "precise_time", "copies", "flagged",
   "conflict_first", "q_uncached", "q_cache_read", "q_write_5m", "q_write_1h", "q_write_unknown", "q_out", "q_thinking",
-  ...Object.values(VARIANTS).flatMap(prefix => ["reason", "usd", "nano", "femto"].map(field => `${prefix}_${field}`))].join(",");
+  ...Object.values(VARIANTS).flatMap(prefix => ["reason", "usd", "nano", "femto"].map(field => `${prefix}_${field}`)), ...TTL_COLUMNS].join(",");
 export function usageLedgerContributions(db: Database, provider: string, source: string | null, day: string, speedTracked: boolean): LedgerContribution[] {
   const P = sqlProvider(provider);
   // Only the columns a contribution reads: the fact rows are wide, and materializing all of them was most of a cut day's cost.
@@ -169,10 +173,11 @@ export function usageLedgerContributions(db: Database, provider: string, source:
         unknown_speed_tokens: speedTracked && fact.speed !== "standard" && fact.speed !== "fast" ? total : 0,
         source_events: fact.copies, attribution_conflicts: fact.flagged,
         ...variant("std", eligible), ...variant("act", eligible), ...variant("glb", true) };
-    const reasons: Record<string, Record<string, [number, number]>> = {};
+    const reasons: Reasons = {};
     if (!marker) for (const [name, prefix] of Object.entries(VARIANTS)) {
       const reason = fact[`${prefix}_reason`];
-      if (reason !== null && (eligible || prefix === "glb")) reasons[name] = { [String(reason)]: [1, total] };
+      if (reason !== null && (eligible || prefix === "glb"))
+        reasons[name] = { [String(reason)]: { events: "1", tokens: String(total), ...ttlBoundsOf(fact, `${prefix}_`) } };
     }
     return { dim: String(fact.dim_id), copy: JSON.stringify(["", source ?? ""]), ts: marker ? `${day}T00:00:00.000Z` : String(fact.ts),
       source_key: String(fact.source_key), calls: 1, calls_exact: "1", ...encoded(measures, reasons) };

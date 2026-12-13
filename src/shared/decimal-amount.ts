@@ -1,3 +1,20 @@
+const FEMTO_PER_TOKEN_SCALE = 9; // USD per 1M tokens -> femto-dollars per token: x 10^15 / 10^6
+/**
+ * A card rate (USD per 1M tokens) as femto-dollars per token, or null when it has more than nine
+ * decimal places and so no exact integer form. The number's shortest round-trip spelling is the
+ * rate, as the Codex ledger reads a legacy numeric card.
+ */
+export function femtoPerToken(rate: number | string): bigint | null {
+  const text = typeof rate === "number" ? String(rate) : rate.trim();
+  const parsed = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
+  if (!parsed) return null;
+  const digits = parsed[1]! + (parsed[2] ?? ""), exponent = Number(parsed[3] ?? 0) - (parsed[2]?.length ?? 0) + FEMTO_PER_TOKEN_SCALE;
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 400) return null;
+  if (exponent >= 0) return BigInt(digits) * 10n ** BigInt(exponent);
+  const divisor = 10n ** BigInt(-exponent), value = BigInt(digits);
+  return value % divisor === 0n ? value / divisor : null;
+}
+
 /** Exact arithmetic over decimal strings, including Number's scientific serialization.
  * This preserves supplied values; it cannot recover precision lost before serialization. */
 function parts(value:string):{coefficient:bigint;scale:number} {

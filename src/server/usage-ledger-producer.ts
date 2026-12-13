@@ -6,7 +6,7 @@ import { analysisHash } from "../db/analysis";
 import { BATCH_MS } from "../db/batches";
 import { FACT_DAY_PREDICATE, FACT_DAY_REVISIONS_SQL, factDaysTracked, factTableRevision } from "../db/fact-day-revisions";
 import { ACTIVITY_CUTOFF_MINUTES, activityColumn, ensureUsageLedgerSchema, LONG_CALL_OUT, splitFemto, sqlProvider, TIMED_SUMS,
-  usageLedgerFactIndexes, USAGE_LEDGER_VERSION, type UsageLedgerProvider } from "../db/usage-ledger";
+  TTL_COLUMNS, TTL_LIMBS, usageLedgerFactIndexes, USAGE_LEDGER_VARIANTS, USAGE_LEDGER_VERSION, type UsageLedgerProvider } from "../db/usage-ledger";
 import { subscriptionRulesDigest } from "../db/usage-price-totals";
 import { isAccountingDay, resolveCodexAccountingConfig, type CodexAccountingConfig } from "./codex-accounting-pricing";
 import type { RateCard } from "./pricing";
@@ -40,7 +40,7 @@ import { codexGlobalValuation, ledgerRateChoice, valueLedgerQuantities, type Led
  */
 type Row = Record<string, string | number | null>;
 type State = { provider: string; version: number; phase: "backfill" | "resolve" | "revalue" | "reconcile";
-  status: "pending" | "ready"; covered: number; bookmark: string; rules_digest: string; revision: number;
+  status: "pending" | "ready"; covered: number; bookmark: string; rules_digest: string; rules_json: string | null; revision: number;
   /** The revision of the last time the ledger was complete; 0 before its first build (read-freshness.ts). */
   published_revision: number;
   /** 1 once every session's gaps and every day's activity sums have been computed (migration 0066 queues them all). */
@@ -137,21 +137,30 @@ function valuationsOf(context: Context, fact: ValuedFact): Valuations {
   }
   return { std, act, glb };
 }
+const VARIANTS = Object.values(USAGE_LEDGER_VARIANTS);
+const VALUATION_COLUMNS = [...VARIANTS.flatMap(prefix => ["key", "reason", "usd", "nano", "femto"].map(field => `${prefix}_${field}`)),
+  ...TTL_COLUMNS];
 function valuationColumns(context: Context, valuations: Valuations): Array<number | string | null> {
-  return (["std", "act", "glb"] as const).flatMap(variant => {
+  const bounds: Array<number | null> = [];
+  const columns = VARIANTS.flatMap(variant => {
     const value = valuations[variant];
+    const range = value?.bounds ? [splitFemto(value.bounds.lower), splitFemto(value.bounds.upper)] : [];
+    const invalid = range.some(amount => amount.usd > BigInt(Number.MAX_SAFE_INTEGER));
+    if (range.length && !invalid) for (const amount of range) bounds.push(Number(amount.usd), Number(amount.nano), Number(amount.femto));
+    else bounds.push(null, null, null, null, null, null);
     if (!value) return [null, null, null, null, null];
     const money = splitFemto(value.subtotal);
     // Whole dollars past 2^53 have no exact JS number: such a call is unpriced, never rounded.
-    if (money.usd > BigInt(Number.MAX_SAFE_INTEGER)) return [keyId(context, value.key, value.rates), "invalid_valuation", 0, 0, 0];
+    if (invalid || money.usd > BigInt(Number.MAX_SAFE_INTEGER)) return [keyId(context, value.key, value.rates), "invalid_valuation", 0, 0, 0];
     return [keyId(context, value.key, value.rates), value.reason, Number(money.usd), Number(money.nano), Number(money.femto)];
   });
+  return [...columns, ...bounds];
 }
 
 const FACT_COLUMNS = `provider,row_id,identity,source_key,fingerprint,ts,day,accounting,model,speed,source,account_key,
   identity_conflict,eligible,vendor,home,source_id,q_uncached,q_cache_read,q_write_5m,q_write_1h,q_write_unknown,q_out,q_thinking,
   usage_valid,precise_time,product,subject,session,repo,repo_group,project,cwd,project_name,reported_raw,reported_unit,reported_provenance,copy_state,
-  src_day,src_hash,std_key,std_reason,std_usd,std_nano,std_femto,act_key,act_reason,act_usd,act_nano,act_femto,glb_key,glb_reason,glb_usd,glb_nano,glb_femto,
+  src_day,src_hash,${VALUATION_COLUMNS.join(",")},
   resp_ms,billing_mode`;
 const FACT_PLACEHOLDERS = FACT_COLUMNS.split(",").map(() => "?").join(",");
 
@@ -339,7 +348,7 @@ function contributionRows(provider: string, speedTracked: boolean): string {
       ${speedTracked ? `CASE WHEN f.speed NOT IN ('standard','fast') THEN ${reported} ELSE 0 END` : "0"} unknown_speed,
       f.copies source_events, f.flagged attribution,
       f.std_reason, f.std_usd, f.std_nano, f.std_femto, f.act_reason, f.act_usd, f.act_nano, f.act_femto,
-      f.glb_reason, f.glb_usd, f.glb_nano, f.glb_femto,
+      f.glb_reason, f.glb_usd, f.glb_nano, f.glb_femto, ${TTL_COLUMNS.join(", ")},
       ${TIMED} timed, ${TIMED} AND f.q_out>=${LONG_CALL_OUT} timed_long, COALESCE(f.resp_ms, 0) resp_ms,
       CASE WHEN ${counted} THEN f.gap_ms ELSE 0 END gap, CASE WHEN ${counted} THEN f.gap_from END gap_from,
       CASE WHEN f.src_day<>f.day THEN 1 ELSE 0 END src_shift, CASE WHEN f.eligible THEN f.act_key END act_key
@@ -347,7 +356,8 @@ function contributionRows(provider: string, speedTracked: boolean): string {
       AND f.copy_state='canonical' AND f.accounting=1
     UNION ALL
     SELECT f.day, f.dim_id, f.day||'T00:00:00.000Z', f.source_key, 0, 0, 0,0,0,0,0,0,0, 0,
-      0, 1, f.conflict_first, 0, 0, 0, f.copies, f.flagged, NULL,0,0,0, NULL,0,0,0, NULL,0,0,0, 0, 0, 0, 0, NULL, 0, NULL
+      0, 1, f.conflict_first, 0, 0, 0, f.copies, f.flagged, NULL,0,0,0, NULL,0,0,0, NULL,0,0,0,
+      ${TTL_COLUMNS.map(() => "NULL").join(", ")}, 0, 0, 0, 0, NULL, 0, NULL
     FROM usage_ledger_facts f INDEXED BY usage_ledger_facts_day_${provider} WHERE f.provider=${P} AND f.day IN (SELECT value FROM json_each(?2))
       AND f.copy_state='conflict' AND f.conflict_first IS NOT NULL`;
 }
@@ -376,8 +386,10 @@ function rebuildDays(context: Context, days: readonly string[]): void {
       ${variantSums("std", "valued AND eligible")}, ${variantSums("act", "valued AND eligible")}, ${variantSums("glb", "valued")},
       ${TIMED_SUM_SQL.join(", ")}, ${ACTIVITY_SUM_SQL.join(", ")}, ${ROW_ACT_KEY_SQL}
     FROM (${rows}) GROUP BY day, dim`).run(provider);
-  db.query(`INSERT INTO usage_ledger_day_reasons SELECT ?1, day, dim, variant, reason, COUNT(*), SUM(reported) FROM (
-      SELECT day, dim, v.variant, CASE v.variant WHEN 'api_standard' THEN std_reason WHEN 'api_actual' THEN act_reason ELSE glb_reason END reason,
+  const byVariant = (field: string) => `CASE v.variant WHEN 'api_standard' THEN std_${field} WHEN 'api_actual' THEN act_${field} ELSE glb_${field} END ${field}`;
+  db.query(`INSERT INTO usage_ledger_day_reasons SELECT ?1, day, dim, variant, reason, COUNT(*), SUM(reported),
+      ${TTL_LIMBS.map(column => `SUM(${column})`).join(", ")} FROM (
+      SELECT day, dim, v.variant, ${byVariant("reason")}, ${TTL_LIMBS.map(byVariant).join(", ")},
         reported FROM (${rows}) CROSS JOIN (SELECT 'api_standard' variant UNION ALL SELECT 'api_actual' UNION ALL SELECT 'api_global') v
       WHERE valued AND (eligible OR v.variant='api_global'))
     WHERE reason IS NOT NULL GROUP BY day, dim, variant, reason`).run(provider);
@@ -385,7 +397,7 @@ function rebuildDays(context: Context, days: readonly string[]): void {
   db.query("DELETE FROM usage_ledger_hours WHERE provider=? AND day IN (SELECT value FROM json_each(?))").run(provider, list);
   db.query(`INSERT INTO usage_ledger_hours SELECT ?1, day, ${HOUR_OF_TS} hour, dim, COUNT(*), MIN(ts), MAX(ts),
       SUM(q_uncached), SUM(q_cache_read), SUM(q_write_5m), SUM(q_write_1h), SUM(q_write_unknown), SUM(q_out), SUM(q_thinking),
-      ${TIMED_SUM_SQL.join(", ")}
+      ${TIMED_SUM_SQL.join(", ")}, ${TTL_COLUMNS.map(column => `SUM(${column})`).join(", ")}
     FROM (${rows}) WHERE valued GROUP BY day, hour, dim`).run(provider);
   db.exec("DROP TABLE temp.usage_ledger_contributions");
   publishActivityIntervals(db, provider, days);
@@ -520,8 +532,7 @@ const staleSpeed = (context: Context, speed: string) =>
   !!context.adapter.speedNormalization && recordedSpeed(context.adapter, speed) !== speed;
 
 function revalue(context: Context, rows: Array<Row>, clocks: Clocks): number {
-  const update = context.db.query(`UPDATE usage_ledger_facts SET std_key=?,std_reason=?,std_usd=?,std_nano=?,std_femto=?,
-    act_key=?,act_reason=?,act_usd=?,act_nano=?,act_femto=?,glb_key=?,glb_reason=?,glb_usd=?,glb_nano=?,glb_femto=?
+  const update = context.db.query(`UPDATE usage_ledger_facts SET ${VALUATION_COLUMNS.map(column => `${column}=?`).join(",")}
     WHERE provider=? AND row_id=?`);
   // The mode is part of the fact and its fingerprint: such a fact is read again from its source row, as a
   // corrected row is, and its identity and day are resolved and summed again. One drop for the page.
@@ -544,9 +555,10 @@ function revalue(context: Context, rows: Array<Row>, clocks: Clocks): number {
       quantities: { in_uncached: Number(row.q_uncached), in_cache_read: Number(row.q_cache_read), in_cache_write_5m: Number(row.q_write_5m),
         in_cache_write_1h: Number(row.q_write_1h), in_cache_write_unknown: Number(row.q_write_unknown), out_total: Number(row.q_out) } };
     const next = valuationColumns(context, valuationsOf(context, fact));
-    const stored = ["std", "act", "glb"].flatMap(variant => ["key", "reason", "usd", "nano", "femto"].map(field => row[`${variant}_${field}`] ?? null));
+    const stored = VALUATION_COLUMNS.map(column => row[column] ?? null);
     if (next.every((value, index) => value === stored[index])) continue;
     update.run(...next, context.provider, Number(row.row_id));
+    clocks.add();
     markDirty(context, "day", String(row.day));
     changed++;
   }
@@ -557,6 +569,7 @@ function revalue(context: Context, rows: Array<Row>, clocks: Clocks): number {
 const ratesJson = (rates?: LedgerRates) => rates
   ? JSON.stringify(Object.fromEntries(Object.entries(rates).map(([bucket, rate]) => [bucket, typeof rate === "bigint" ? String(rate) : rate]))) : "null";
 type ScopeGroup = [model: string | null, speed: string, day: string, eligible: number, vendor: string];
+type RevaluationProgress = { after: number; groups: ScopeGroup[]; digest: string; unknownWrites: boolean };
 /**
  * The facts a rate card change can revalue (golden rules §3): groups of model, mode, day and admission whose
  * fresh rate key or key rates differ from the stored ones. A price change from a date moves only that model's
@@ -656,6 +669,7 @@ export function stepUsageLedger(db: Database, provider: UsageLedgerProvider, car
   if (!tableExists(db, adapter.table) || !factDaysTracked(db, adapter.table)) return { complete: true, processed: 0 };
   ensureUsageLedgerSchema(db);
   const digest = subscriptionRulesDigest(card, provider);
+  const rules = adapter.cacheTtlRule ? JSON.stringify({ cacheTtlRule: adapter.cacheTtlRule }) : null;
   const existing = readState(db, provider);
   if (existing && existing.version !== USAGE_LEDGER_VERSION) {
     discard(db, provider);
@@ -677,8 +691,8 @@ export function stepUsageLedger(db: Database, provider: UsageLedgerProvider, car
     if (!state) {
       // The backfill reads the rows as they are now: every day counts as reconciled at its current
       // revision, and only later writes make a day differ.
-      db.query(`INSERT INTO usage_ledger_state(provider,version,phase,status,covered,bookmark,rules_digest)
-        VALUES(?,?,'backfill','pending',?,'0',?)`).run(provider, USAGE_LEDGER_VERSION, factTableRevision(db, adapter.table), digest);
+      db.query(`INSERT INTO usage_ledger_state(provider,version,phase,status,covered,bookmark,rules_digest,rules_json)
+        VALUES(?,?,'backfill','pending',?,'0',?,?)`).run(provider, USAGE_LEDGER_VERSION, factTableRevision(db, adapter.table), digest, rules);
       db.query("DELETE FROM usage_ledger_source_days WHERE provider=?").run(provider);
       db.query(`INSERT INTO usage_ledger_source_days(provider,day,revision) SELECT ?2,day,revision FROM (${FACT_DAY_REVISIONS_SQL})`)
         .run(adapter.table, provider);
@@ -696,8 +710,8 @@ export function stepUsageLedger(db: Database, provider: UsageLedgerProvider, car
     const save = (fields: Partial<State>) => {
       const next = { ...state!, ...fields };
       db.query(`UPDATE usage_ledger_state SET phase=?,status=?,covered=?,bookmark=?,rules_digest=?,revision=?,published_revision=?,
-        activity_published=? WHERE provider=?`).run(next.phase, next.status, next.covered, next.bookmark, next.rules_digest, next.revision,
-        next.published_revision, next.activity_published, provider);
+        activity_published=?,rules_json=? WHERE provider=?`).run(next.phase, next.status, next.covered, next.bookmark, next.rules_digest, next.revision,
+        next.published_revision, next.activity_published, next.rules_json, provider);
       state = next;
     };
     try {
@@ -731,25 +745,35 @@ export function stepUsageLedger(db: Database, provider: UsageLedgerProvider, car
         save({ phase: "revalue", bookmark: "0", status: "pending" });
       if (state.phase === "revalue") {
         // The first step fixes the scope of the change; later steps revalue only its facts, in row order.
-        if (!state.bookmark.startsWith("{")) {
-          const groups = revaluationScope(context);
-          save(groups.length ? { bookmark: JSON.stringify({ after: 0, groups }) } : { phase: "reconcile", bookmark: "", rules_digest: digest });
+        const progress = state.bookmark.startsWith("{") ? JSON.parse(state.bookmark) as RevaluationProgress : null;
+        const finished = { phase: "reconcile", bookmark: "", rules_digest: digest, rules_json: rules } as const;
+        if (progress?.digest !== digest) {
+          const previous = state.rules_json ? JSON.parse(state.rules_json).cacheTtlRule : null;
+          const unknownWrites = !!adapter.cacheTtlRule && previous !== adapter.cacheTtlRule;
+          // A TTL-only upgrade uses the partial index, even when an unaffected row represents a mixed group.
+          const ttlOnly = unknownWrites && !progress && state.rules_digest === subscriptionRulesDigest(card, provider, previous);
+          const groups = ttlOnly ? [] : [...(progress?.groups ?? []), ...revaluationScope(context)];
+          save(groups.length || unknownWrites ? { bookmark: JSON.stringify({ after: 0, groups, digest, unknownWrites }) } : finished);
           return { complete: false, processed: 1 };
         }
-        const progress = JSON.parse(state.bookmark) as { after: number; groups: ScopeGroup[] };
         const size = take("revalue", 250);
         // The scope goes to a keyed connection-temporary table first: joined as JSON, every fact read was
         // compared with every group (0.2-0.7 s per page for some 450 groups over 357k facts).
-        db.exec(`CREATE TEMP TABLE IF NOT EXISTS revalue_scope(day TEXT, speed TEXT, model TEXT, eligible INTEGER, vendor TEXT);
-          CREATE INDEX IF NOT EXISTS temp.revalue_scope_day ON revalue_scope(day, speed); DELETE FROM temp.revalue_scope`);
-        db.query(`INSERT INTO temp.revalue_scope SELECT json_extract(value,'$[2]'), json_extract(value,'$[1]'), json_extract(value,'$[0]'),
-          json_extract(value,'$[3]'), json_extract(value,'$[4]') FROM json_each(?)`).run(JSON.stringify(progress.groups));
-        const rows = db.query(`SELECT f.* FROM usage_ledger_facts f WHERE f.provider=? AND f.row_id>? AND EXISTS (SELECT 1 FROM temp.revalue_scope g
-            WHERE g.day=f.day AND g.speed=f.speed AND g.model IS f.model AND g.eligible=f.eligible AND g.vendor=f.vendor)
+        const scope = progress.unknownWrites ? ["f.q_write_unknown>0"] : [];
+        if (progress.groups.length) {
+          db.exec(`CREATE TEMP TABLE IF NOT EXISTS revalue_scope(day TEXT, speed TEXT, model TEXT, eligible INTEGER, vendor TEXT);
+            CREATE INDEX IF NOT EXISTS temp.revalue_scope_day ON revalue_scope(day, speed); DELETE FROM temp.revalue_scope`);
+          db.query(`INSERT INTO temp.revalue_scope SELECT json_extract(value,'$[2]'), json_extract(value,'$[1]'), json_extract(value,'$[0]'),
+            json_extract(value,'$[3]'), json_extract(value,'$[4]') FROM json_each(?)`).run(JSON.stringify(progress.groups));
+          scope.push(`EXISTS (SELECT 1 FROM temp.revalue_scope g
+            WHERE g.day=f.day AND g.speed=f.speed AND g.model IS f.model AND g.eligible=f.eligible AND g.vendor=f.vendor)`);
+        }
+        const index = progress.groups.length ? "" : "INDEXED BY usage_ledger_unknown_writes";
+        const rows = db.query(`SELECT f.* FROM usage_ledger_facts f ${index} WHERE f.provider=? AND f.row_id>? AND (${scope.join(" OR ")})
           ORDER BY f.row_id LIMIT ?`).all(provider, progress.after, size) as Row[];
         revalue(context, rows, clocks);
         save(rows.length === size ? { bookmark: JSON.stringify({ ...progress, after: Number(rows.at(-1)!.row_id) }) }
-          : { phase: "reconcile", bookmark: "", rules_digest: digest });
+          : finished);
         return { complete: false, processed: Math.max(rows.length, 1), revalued: rows.length };
       }
       // Reconcile: the next changed source day, a page of its rows per step.

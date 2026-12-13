@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { analysisHash } from "./analysis";
-import { decodeCounts, decodeQuality, decodeTokens } from "./usage-price-measures";
+import { addStoredReason, decodeCounts, decodeQuality, decodeTokens } from "./usage-price-measures";
 import { PRICE_TOTAL_ARITHMETIC, subscriptionRulesDigest, USAGE_PRICE_TOTALS_VERSION,
   type UsagePriceAmount } from "./usage-price-totals";
 import { readRegisterDays } from "./usage-price-read-account";
@@ -159,9 +159,7 @@ function addStored(target: StoredAmount, incoming: StoredAmount | undefined): vo
   for (const key of ["pricedEvents", "unpricedEvents", "pricedTokens", "unpricedTokens"] as const)
     target[key] = String(BigInt(target[key]) + BigInt(incoming[key] ?? "0"));
   for (const [reason, counted] of Object.entries(incoming.reasons)) {
-    const prior = target.reasons[reason] ?? { events: "0", tokens: "0" };
-    target.reasons[reason] = { events: String(BigInt(prior.events) + BigInt(counted.events)),
-      tokens: String(BigInt(prior.tokens) + BigInt(counted.tokens)) };
+    addStoredReason(target.reasons[reason] ??= { events: "0", tokens: "0" }, counted);
   }
 }
 /** A total is a value only when every one of its events carries a price (§8). */

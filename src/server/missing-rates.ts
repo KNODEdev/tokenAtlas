@@ -1,6 +1,6 @@
 import type { Database } from "../db/sqlite";
 import { missingRateSummary, type UnpricedRateItem, type MissingRateSummary } from "../shared/missing-rate";
-import { readMissingRateTokens } from "./ledger-sums";
+import { readMissingRateTokens, readUnknownCacheTtl } from "./ledger-sums";
 import { isKnownUnpriced, isMarkedFree, normalizeRateVendor, type RateCard } from "./pricing";
 import { ledgerProviderOf } from "./subscription-accounting-adapters";
 
@@ -27,6 +27,10 @@ export function readMissingRates(db: Database, card: RateCard): MissingRateSumma
     models.set(key, { model: row.model, observed_provider: observed, rate_vendor: card.vendors?.[observed] ? observed : null,
       tokens: row.tokens, first_day: row.first_day, standard });
   }
-  return missingRateSummary([...models.values()].map(({ standard: _standard, ...item }) => item),
+  const summary = missingRateSummary([...models.values()].map(({ standard: _standard, ...item }) => item),
     (vendor, model) => isKnownUnpriced(card, vendor, model) || isMarkedFree(card, vendor, model));
+  const ranges = readUnknownCacheTtl(db);
+  if (ranges.length) summary.unknown_cache_ttl = ranges.map(({ provider, ...row }) =>
+    ({ ...row, observed_provider: ledgerProviderOf(provider)?.rateVendor ?? provider }));
+  return summary;
 }

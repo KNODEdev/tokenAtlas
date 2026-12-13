@@ -1,4 +1,5 @@
 import { analysisHash } from "./analysis";
+import type { StoredAmount } from "./usage-price-measures";
 import { codexPricingKey, resolveCodexAccountingConfig } from "../server/codex-accounting-pricing";
 import { codexHomeSource } from "../server/event-source";
 import type { SourceDeclaration } from "../server/archive-source";
@@ -74,20 +75,12 @@ export interface UsagePriceBatch {
  * usage ledger values every event exactly in nano- plus femto-dollars and sums integers.
  */
 export const PRICE_TOTAL_ARITHMETIC = "exact-femto-usage-ledger-v1";
-/** `AmountCoverage.reasons` counts events *and* tokens per reason; both stay additive. */
-type Reason = { events: string; tokens: string };
 /**
  * `subtotal` is every computable bucket cost, including an event left unpriced because one
  * nonzero bucket has no rate. `pricedSubtotal` is the report's `AmountCoverage.priced_subtotal`:
  * the sum over fully priced events only. The two differ exactly on partially rated events.
  */
-type Amount = { subtotal: string; pricedEvents: string; unpricedEvents: string;
-  pricedSubtotal: string; pricedTokens: string; unpricedTokens: string; reasons: Record<string, Reason> };
-export type UsagePriceAmount = Amount & { value: string | null; exact?: {
-  subtotal: { numerator: string; denominator: string; decimal: string | null };
-  pricedSubtotal: { numerator: string; denominator: string; decimal: string | null };
-  value: { numerator: string; denominator: string; decimal: string | null } | null;
-} };
+export type UsagePriceAmount = StoredAmount & { value: string | null };
 
 /** The stored key of a Codex physical copy, for a reader that holds the source's home and path. */
 export const usagePriceCopyKey = (home: string | null, path: string | null): string =>
@@ -112,11 +105,13 @@ const rulesDigests = new WeakMap<RateCard, Map<string, string>>();
  * Everything of a card a provider's valuations depend on. A change marks the provider's ledger for
  * revaluation; readers report "rules pending" until it is done. Memoised per card.
  */
-export function subscriptionRulesDigest(card: RateCard, provider: string): string {
+export function subscriptionRulesDigest(card: RateCard, provider: string, previousTtlRule?: string | null): string {
   const adapter = subscriptionAccountingAdapter(provider);
   let cached = rulesDigests.get(card);
   if (!cached) { cached = new Map(); rulesDigests.set(card, cached); }
-  const known = cached.get(adapter.id);
+  const ttlRule = previousTtlRule === undefined ? adapter.cacheTtlRule : previousTtlRule;
+  const cacheKey = JSON.stringify([adapter.id, ttlRule]);
+  const known = cached.get(cacheKey);
   if (known !== undefined) return known;
   const digest = analysisHash([card.version, card.currency, card.unit,
     subscriptionRegisterVendors(card, adapter).map(vendor => card.vendors[vendor] ?? null),
@@ -124,12 +119,13 @@ export function subscriptionRulesDigest(card: RateCard, provider: string): strin
     // Only a provider that records a mode has a mode rule or unknown-mode calls; the others keep their digest.
     ...(adapter.speed ? [UNKNOWN_MODE_RATE_RULE] : []),
     ...(adapter.speedNormalization ? [adapter.speedNormalization.rule] : []),
+    ...(ttlRule ? [ttlRule] : []),
     // OpenCode rows that name OpenAI are priced by the Codex accounting rules, as global usage
     // prices them, so this provider depends on those rules as well as on the card's vendors.
     adapter.valuationVendors === "all" ? codexPricingKey(resolveCodexAccountingConfig(card)) : null,
     // The premium's default is code, not card: name it so a provider with tiered models revalues when it changes.
     ...subscriptionRegisterVendors(card, adapter).filter(vendor => vendorHasContextTier(card, vendor))
       .map(vendor => [VENDOR_CONTEXT_PREMIUM_RULE, vendor, vendorContextPremium(card, vendor)])]);
-  cached.set(adapter.id, digest);
+  cached.set(cacheKey, digest);
   return digest;
 }

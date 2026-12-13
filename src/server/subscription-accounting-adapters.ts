@@ -7,6 +7,7 @@ import type { MeterEvent } from "./subscription-window-comparison";
 import { classifyClaudeCodeEvent, type ClaudeCodeProductClass } from "../shared/claude-code-capacity";
 import { GROK_TICKS_PER_USD } from "../shared/grok-usage";
 import { canonicalPeriodPlan } from "../shared/period-end";
+import { femtoPerToken } from "../shared/decimal-amount";
 
 export const TOKEN_BUCKETS = ["in_uncached", "in_cache_read", "in_cache_write_5m", "in_cache_write_1h", "in_cache_write_unknown", "out_total"] as const;
 export type TokenBucket = typeof TOKEN_BUCKETS[number];
@@ -125,6 +126,8 @@ export interface SubscriptionAccountingAdapter {
   /** The sync vendor whose sources fill `table` (GLM is read from OpenCode's): screen and reset scopes. */
   vendor: string;
   rateVendor: string;
+  /** The source distinguishes cache-write lifetimes but can omit the split. */
+  cacheTtlRule?: string;
   speed: boolean;
   /**
    * How a row's recorded mode (its `speed` column, null when absent) becomes the call's mode. Without
@@ -280,6 +283,7 @@ export function recordedSpeed(adapter: Pick<SubscriptionAccountingAdapter, "spee
  * `unknown` under the earlier rule normalizes to Standard, as its absent raw value does.
  */
 export const CLAUDE_SPEED_RULE = "claude-speed-absent-is-standard-v1";
+export const UNKNOWN_CACHE_TTL_RULE = "unknown-cache-ttl-range-v1";
 const claudeSpeed = (recorded: string | null) => recorded === "fast" ? "fast" : "standard";
 
 export function subscriptionEventFromRow(adapter: SubscriptionAccountingAdapter, row: Row, archiveRoot: string): SubscriptionEvent | null {
@@ -328,6 +332,7 @@ const nonEmpty = (row: Row, field: string): string | null =>
 const BUILT_IN: readonly SubscriptionAccountingAdapter[] = [
   { id: "claude", label: "Anthropic / Claude", aliases: ["claude", "anthropic"], table: "claude_events", vendor: "claude",
     rateVendor: "anthropic", speed: true, speedNormalization: { rule: CLAUDE_SPEED_RULE, normalize: claudeSpeed },
+    cacheTtlRule: UNKNOWN_CACHE_TTL_RULE,
     opaqueSources: ["live", "desktop"],
     windowMeterPlan: plan => {
       const canonical = canonicalPeriodPlan(plan?.trim().toLowerCase() ?? "");
@@ -494,26 +499,49 @@ export function subscriptionContextBand(card: RateCard, adapter: Pick<Subscripti
   return subscriptionRateSelection(card, adapter, event, standard).contextBand;
 }
 
+/** Only an otherwise complete valuation can be bounded by the selected block's two TTL rates. */
+export function subscriptionPricingReason(q: Pick<TokenQuantities, TokenBucket>, valid: boolean,
+  rates: Record<TokenBucket, number | bigint | null | "invalid">) {
+  if (!valid) return "invalid_cache_totals" as const;
+  const invalid = (rate: number | bigint | null | "invalid") => rate === "invalid" || (typeof rate === "number" && femtoPerToken(rate) === null);
+  let unknown = false, missing = false;
+  for (const bucket of TOKEN_BUCKETS) {
+    if (!q[bucket]) continue;
+    if (invalid(rates[bucket])) return "invalid_valuation" as const;
+    if (rates[bucket] !== null) continue;
+    if (bucket === "in_cache_write_unknown") unknown = true;
+    else missing = true;
+  }
+  if (missing) return "missing_rate" as const;
+  if (!unknown) return null;
+  const { in_cache_write_5m: short, in_cache_write_1h: long } = rates;
+  if (short === null || long === null) return "missing_rate" as const;
+  if (invalid(short) || invalid(long)) return "invalid_valuation" as const;
+  return "unknown_cache_ttl" as const;
+}
+
 export function priceSubscriptionEvent(card: RateCard, adapter: Pick<SubscriptionAccountingAdapter, "rateVendor" | "speed">, event: SubscriptionEvent, standard = false, referenceDay?: string) {
   const vendor = card.vendors[adapter.rateVendor];
   const { rate, unknownMode } = subscriptionRateSelection(card, adapter, event, standard, referenceDay);
-  const rates: Record<string, number | null> = {}, costs: Record<string, number | null> = {};
+  const rates = {} as Record<TokenBucket, number | null>, costs: Record<string, number | null> = {};
   // An event that records no tokens costs exactly zero whatever the card says, so a missing
   // rate must not turn it into "unpriced" and drag a whole report down with it.
-  let total = 0, complete = true, subtotal = 0;
+  let subtotal = 0;
   for (const key of TOKEN_BUCKETS) {
     const field = key === "in_cache_write_unknown" ? "in_cache_write" : key;
     const raw = rate?.[field as keyof typeof rate];
     const value = typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : null;
     rates[key] = value;
     costs[key] = event.quantities[key] === 0 ? 0 : value === null ? null : event.quantities[key] * value / 1e6;
-    if (costs[key] === null) complete = false;
-    else { total += costs[key]!; subtotal += costs[key]!; }
+    subtotal += costs[key] ?? 0;
   }
-  if (event.usage_valid === false) { complete = false; subtotal = 0; }
-  return { amount: complete ? total : null, subtotal, rates, costs, source: vendor?.source ?? null,
-    reason: complete ? null : event.usage_valid === false ? "invalid_cache_totals" as const : "missing_rate" as const,
+  const reason = subscriptionPricingReason(event.quantities, event.usage_valid !== false, rates);
+  const complete = reason === null;
+  if (reason === "invalid_cache_totals" || reason === "invalid_valuation") subtotal = 0;
+  return { amount: complete ? subtotal : null, subtotal, rates, costs, source: vendor?.source ?? null, reason,
     note: event.usage_valid === false ? "Conflicting cache totals in source usage; original counters retained"
+      : reason === "unknown_cache_ttl" ? "Cache write duration not recorded; bounded by the 5-minute and 1-hour rates"
+      : reason === "invalid_valuation" ? "Rate cannot be represented exactly in femto-dollars"
       : complete && unknownMode ? "The event does not record its mode; valued at Standard rates, a lower bound (mode unconfirmed)"
       : !rate && !complete ? "Missing model or mode rate" : !complete ? "Missing rate for a nonzero token bucket"
       : !rate ? "No model or mode rate, but the event records no tokens, so its cost is exactly zero"

@@ -2,7 +2,8 @@ import type { Database } from "bun:sqlite";
 import type { AccountResolver, PlanDay } from "../server/account-resolver";
 import { codexEventOwner } from "../server/codex-event-owner";
 import { DecimalSum } from "../shared/decimal-amount";
-import { decodeCounts, decodeQuality, decodeTokens, encodeCounts, encodeQuality, encodeTokens, type StoredCounts, type StoredMap } from "./usage-price-measures";
+import { addStoredReason, decodeCounts, decodeQuality, decodeTokens, encodeCounts, encodeQuality, encodeTokens,
+  type StoredCounts, type StoredMap, type StoredReason } from "./usage-price-measures";
 import type { UsagePriceDimension } from "./usage-price-totals";
 import { readCodexLedgerRegisterRows, type CodexLedgerReadContext } from "./codex-ledger-adapters";
 import { usageLedgerContributionMeasures, usageLedgerContributions, usageLedgerDayMeasures, usageLedgerDimensions, usageLedgerProviderOf,
@@ -67,7 +68,7 @@ const owned = (provider: string, account: string | null, dimension: UsagePriceDi
 
 /** A variant's amounts while a cut day's contributions add up. */
 type AmountSum = { subtotal: DecimalSum; pricedSubtotal: DecimalSum; pricedEvents: bigint; unpricedEvents: bigint;
-  pricedTokens: bigint; unpricedTokens: bigint; reasons: Map<string, { events: bigint; tokens: bigint }> };
+  pricedTokens: bigint; unpricedTokens: bigint; reasons: Record<string, StoredReason> };
 /**
  * A cut day's group. Its measures are summed as exact numbers and encoded once, which gives the text
  * chained additions of the encoded forms would: counters are integers and decimal sums are exact.
@@ -87,13 +88,12 @@ function accumulate(group: Group, row: Contribution): void {
   for (const [variant, amount] of Object.entries(decodeCounts(row.counts))) {
     let slot = group.counts.get(variant);
     if (!slot) group.counts.set(variant, slot = { subtotal: new DecimalSum(), pricedSubtotal: new DecimalSum(), pricedEvents: 0n,
-      unpricedEvents: 0n, pricedTokens: 0n, unpricedTokens: 0n, reasons: new Map() });
+      unpricedEvents: 0n, pricedTokens: 0n, unpricedTokens: 0n, reasons: {} });
     slot.subtotal.add(amount.subtotal);
     slot.pricedSubtotal.add(amount.pricedSubtotal);
     for (const key of ["pricedEvents", "unpricedEvents", "pricedTokens", "unpricedTokens"] as const) slot[key] += BigInt(amount[key]);
     for (const [reason, counted] of Object.entries(amount.reasons)) {
-      const prior = slot.reasons.get(reason) ?? { events: 0n, tokens: 0n };
-      slot.reasons.set(reason, { events: prior.events + BigInt(counted.events), tokens: prior.tokens + BigInt(counted.tokens) });
+      addStoredReason(slot.reasons[reason] ??= { events: "0", tokens: "0" }, counted);
     }
   }
   if (!target.first_ts || row.ts < target.first_ts || (row.ts === target.first_ts && row.source_key < target.first_key)) {
@@ -107,7 +107,7 @@ function finished(group: Group): RegisterDayRow {
   for (const [variant, slot] of group.counts) counts[variant] = { subtotal: slot.subtotal.toString(),
     pricedSubtotal: slot.pricedSubtotal.toString(), pricedEvents: String(slot.pricedEvents), unpricedEvents: String(slot.unpricedEvents),
     pricedTokens: String(slot.pricedTokens), unpricedTokens: String(slot.unpricedTokens),
-    reasons: Object.fromEntries([...slot.reasons].map(([reason, n]) => [reason, { events: String(n.events), tokens: String(n.tokens) }])) };
+    reasons: slot.reasons };
   return { ...group.row, calls_exact: String(group.callsExact), tokens_reported: String(group.tokensReported),
     tokens: encodeTokens(texts(group.tokens)), quality: encodeQuality(texts(group.quality)), counts: encodeCounts(counts) };
 }

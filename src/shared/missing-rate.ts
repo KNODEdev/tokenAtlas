@@ -20,7 +20,11 @@ export interface UnpriceableModel extends UnpricedModel { observed_provider: str
  * `/api/missing-rates` (and `/api/health.unpriced`): every missing-rate model with its unpriced tokens over the
  * whole history. `tokens` and `models` are what the alert, the cards and the Settings check report.
  */
-export interface MissingRateSummary { tokens: number; models: MissingRateModel[]; unpriceable?: UnpriceableModel[] }
+export interface MissingRateSummary {
+  tokens: number; models: MissingRateModel[]; unpriceable?: UnpriceableModel[];
+  /** Whole affected calls at Standard rates, separate from the missing-price alert. */
+  unknown_cache_ttl?: Array<UnpricedModel & { observed_provider: string; first_day: string; lower_usd: number; upper_usd: number }>;
+}
 
 export interface UnpricedRateItem { model: string; observed_provider: string; rate_vendor: string | null; tokens: number; first_day?: string }
 

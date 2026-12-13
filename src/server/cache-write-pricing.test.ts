@@ -4,6 +4,8 @@ import shipped from "../../rate-cards.json";
 import { calculateCodexUsd, calculateClaudeUsd, codexPriceGroupSql, getCodexGroupRate, getCodexRate, type RateCard } from "./pricing";
 import { editCodexStandardRates, priceCodexEvent, resolveCodexAccountingConfig, validateCodexAccountingConfig } from "./codex-accounting-pricing";
 import { readCycleEventGroups } from "./cycle-event-groups.fixture";
+import { priceSubscriptionEvent, subscriptionAccountingAdapter, type SubscriptionEvent } from "./subscription-accounting-adapters";
+import { ledgerRateChoice, valueLedgerQuantities } from "./usage-ledger-rates";
 
 // These cases price the long-context premium, which the shipped card leaves off (owner decision 2026-10-20).
 const card = { ...shipped, codex_accounting: { ...shipped.codex_accounting, long_context_premium: true } } as RateCard;
@@ -96,6 +98,45 @@ test("Claude uses separate input and TTL buckets; unknown TTL and conflicting so
   expect(calculateClaudeUsd(rate, 1000, 8000, 4000, 6000, 10000, 1000)).toBe(.0714);
   expect(calculateClaudeUsd(rate, 2, 219388, 0, 4868, 0, 184)).toBeNull();
   expect(calculateClaudeUsd(rate, 1000, 8000, 0, 0, 10000, 1000)).toBeNull();
+});
+
+test("unknown TTL uses exactly the selected base, dated or Fast block and never confirms a price", () => {
+  const adapter = subscriptionAccountingAdapter("claude");
+  const block = (n: number) => ({ in_uncached: n, in_cache_read: 0, out_total: n, in_cache_write_5m: 3 * n, in_cache_write_1h: 4 * n });
+  const model = { ...block(1), until: "2026-09-10", after: block(10), fast: block(2) };
+  const rates: RateCard = { version: 1, currency: "USD", unit: "per 1M", vendors: { anthropic: { models: { fixture: model } } } };
+  for (const [day, speed, standard, n] of [["10", "standard", false, 1], ["11", "standard", false, 10],
+    ["11", "fast", false, 2], ["11", "fast", true, 10]] as const) {
+    const e = { model: "fixture", ts: `2026-09-${day}T08:00:00Z`, speed, usage_valid: true,
+      quantities: adapter.quantities({ in_uncached: 4, cache_write_5m: 1, in_cache_write: 3 }) } as SubscriptionEvent;
+    const approx = priceSubscriptionEvent(rates, adapter, e, standard);
+    const exact = valueLedgerQuantities(e.quantities, true, ledgerRateChoice(rates, adapter, e, standard));
+    const unit = BigInt(n) * 1_000_000_000n;
+    expect(approx.reason).toBe("unknown_cache_ttl");
+    expect(approx.amount).toBeNull();
+    expect(approx.subtotal).toBeCloseTo(7 * n / 1e6, 14);
+    expect(exact).toEqual({ reason: approx.reason, subtotal: 7n * unit, bounds: { lower: 13n * unit, upper: 15n * unit } });
+  }
+});
+
+test("cache totals, other gaps, absent TTL prices and invalid rates retain precedence in both paths", () => {
+  const adapter = subscriptionAccountingAdapter("claude");
+  const base = { in_uncached: 1, in_cache_read: 0, in_cache_write_5m: 0, in_cache_write_1h: 2, out_total: 1 };
+  for (const [change, valid, reason] of [[{}, false, "invalid_cache_totals"], [{ out_total: null }, true, "missing_rate"],
+    [{ in_cache_write_5m: null }, true, "missing_rate"], [{ in_cache_write_1h: null }, true, "missing_rate"],
+    [{ in_cache_write_1h: 1e-10 }, true, "invalid_valuation"], [{ out_total: 1e-10 }, true, "invalid_valuation"],
+    [{ in_cache_write: 1 }, true, null], [{}, true, "unknown_cache_ttl"]] as const) {
+    const rates: RateCard = { version: 1, currency: "USD", unit: "per 1M",
+      vendors: { anthropic: { models: { fixture: { ...base, ...change } } } } };
+    const e = { model: "fixture", ts: "2026-09-10T00:00:00Z", speed: "standard", usage_valid: valid,
+      quantities: adapter.quantities({ in_cache_write: 1, out_total: 1 }) } as SubscriptionEvent;
+    const approx = priceSubscriptionEvent(rates, adapter, e);
+    const exact = valueLedgerQuantities(e.quantities, valid, ledgerRateChoice(rates, adapter, e, false));
+    expect(approx.reason).toBe(reason);
+    expect(exact.reason).toBe(reason);
+    expect(approx.subtotal).toBeCloseTo(Number(exact.subtotal) / 1e15, 14);
+    expect(!!exact.bounds).toBe(reason === "unknown_cache_ttl");
+  }
 });
 
 test("a legacy session crossing a tariff date keeps both prices", () => {

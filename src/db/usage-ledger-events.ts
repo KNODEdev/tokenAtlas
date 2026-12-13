@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { SubscriptionFactsPending } from "./subscription-facts";
-import { ledgerMoneyDecimal, sqlProvider, type UsageLedgerProvider } from "./usage-ledger";
+import { ledgerMoneyDecimal, sqlProvider, ttlBoundsOf, type UsageLedgerProvider } from "./usage-ledger";
 import { usageLedgerProviderOf, usageLedgerReadiness } from "./usage-ledger-read";
 import type { AccountReadPlan } from "../server/account-resolver";
 import type { RateCard } from "../server/pricing";
@@ -21,6 +21,7 @@ export interface StoredPrice {
   amount: number | null;
   /** Every computable bucket's USD, also for an unpriced event (the register's subtotal). */
   subtotal: number;
+  bounds?: ReturnType<typeof ttlBoundsOf>;
   /** Null when priced; the per-event pricing reason otherwise (`missing_rate`, `unknown_mode`, ...). */
   reason: string | null;
   /** USD per token bucket: quantity times the stored rate of the event's key; null for a missing rate. */
@@ -51,7 +52,8 @@ function price(row: Row, prefix: string, keys: KeyRates): StoredPrice | null {
   const stored = row[`${prefix}_reason`] as string | null;
   // The register records invalid counters before pricing; per call it is the cache-total check that failed.
   const reason = stored === "invalid_usage" ? "invalid_cache_totals" : stored;
-  return { amount: reason === null ? value : null, subtotal: value, reason, costs };
+  const bounds = ttlBoundsOf(row, `${prefix}_`);
+  return { amount: reason === null ? value : null, subtotal: value, reason, costs, ...(bounds ? { bounds } : {}) };
 }
 
 function reportedOf(adapter: SubscriptionAccountingAdapter, row: Row): ReportedMoney | undefined {

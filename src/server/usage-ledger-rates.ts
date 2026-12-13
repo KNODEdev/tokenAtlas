@@ -1,5 +1,5 @@
 import type { RateCard } from "./pricing";
-import { configuredSubscriptionModelKey, subscriptionRateSelection, TOKEN_BUCKETS, UNKNOWN_MODE_RATE_RULE,
+import { configuredSubscriptionModelKey, subscriptionPricingReason, subscriptionRateSelection, TOKEN_BUCKETS, UNKNOWN_MODE_RATE_RULE,
   type SubscriptionAccountingAdapter, type SubscriptionEvent, type SubscriptionRateEvent, type TokenBucket, type TokenQuantities } from "./subscription-accounting-adapters";
 import { femtoPerToken } from "../db/usage-ledger";
 import { isAccountingDay, longContextPremium, type CodexAccountingConfig } from "./codex-accounting-pricing";
@@ -58,10 +58,12 @@ export function ledgerRatesOf(selected: object | undefined): LedgerRates {
 }
 
 export interface LedgerValuation {
-  /** Null when priced (an unknown mode is priced at Standard); otherwise `invalid_cache_totals`, `missing_rate` or `invalid_valuation`. */
+  /** Null only for fully priced events. */
   reason: string | null;
   /** Femto-dollars of every computable bucket: the register's `subtotal`, the amount when priced. */
   subtotal: bigint;
+  /** Full API-equivalent amounts for the unknown-TTL event only, in femto-dollars. */
+  bounds?: { lower: bigint; upper: bigint };
 }
 
 /**
@@ -71,17 +73,21 @@ export interface LedgerValuation {
  */
 export function valueLedgerQuantities(quantities: Pick<TokenQuantities, TokenBucket>, usageValid: boolean,
   choice: Pick<LedgerRateChoice, "rates">): LedgerValuation {
-  if (!usageValid) return { reason: "invalid_cache_totals", subtotal: 0n };
-  let subtotal = 0n, complete = true;
+  const reason = subscriptionPricingReason(quantities, usageValid, choice.rates);
+  if (reason === "invalid_cache_totals" || reason === "invalid_valuation") return { reason, subtotal: 0n };
+  let subtotal = 0n;
   for (const bucket of TOKEN_BUCKETS) {
     const quantity = quantities[bucket];
     if (quantity === 0) continue;
     const rate = choice.rates[bucket];
-    if (rate === "invalid") return { reason: "invalid_valuation", subtotal: 0n };
-    if (rate === null) { complete = false; continue; }
-    subtotal += BigInt(quantity) * rate;
+    if (typeof rate === "bigint") subtotal += BigInt(quantity) * rate;
   }
-  return { reason: complete ? null : "missing_rate", subtotal };
+  if (reason !== "unknown_cache_ttl") return { reason, subtotal };
+  const unknown = BigInt(quantities.in_cache_write_unknown);
+  return { reason, subtotal, bounds: {
+    lower: subtotal + unknown * (choice.rates.in_cache_write_5m as bigint),
+    upper: subtotal + unknown * (choice.rates.in_cache_write_1h as bigint),
+  } };
 }
 
 /** An exact femto rate times a card multiplier, or null when the product is not an integer. */
