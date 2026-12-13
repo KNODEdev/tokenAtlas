@@ -11,6 +11,7 @@ import { referenceFingerprint } from "./window-usage";
 import { loadRateCard, rateCardsFileReader, withContextRates } from "./rate-cards-file";
 import { subscriptionWindowAdapter } from "./subscription-window-adapter";
 import { subscriptionRulesDigest } from "../db/usage-price-totals";
+import { readMissingRates } from "./missing-rates";
 
 /** The premium mechanics below apply its tiers, so these cards turn the vendors' premium on (default off). */
 const withPremium = (c: RateCard) => { for (const v of ["anthropic", "google"]) c.vendors[v]!.long_context_premium = true; return c; };
@@ -70,9 +71,31 @@ test("legacy single-request pricing uses the same band; absent context and unkno
     { in_uncached: 1, in_cache_read: 99999, in_cache_write: 1, cache_write_5m: 1, cache_write_1h: 0 })).toEqual(long);
   const unknown = event(100000);
   unknown.quantities.in_cache_write_unknown = 1;
-  expect(priceSubscriptionEvent(card, adapter, unknown).amount).toBeNull();
+  expect(priceSubscriptionEvent(card, adapter, unknown)).toMatchObject({ amount: null, reason: "unknown_cache_ttl" });
+  expect(valueLedgerQuantities(unknown.quantities, true, ledgerRateChoice(card, adapter, unknown, false))).toEqual({
+    reason: "unknown_cache_ttl", subtotal: 52_500_000_000_000n,
+    bounds: { lower: 52_500_625_000_000n, upper: 52_501_000_000_000n },
+  });
   expect(priceSubscriptionEvent(card, adapter, unknown).rates.in_uncached).toBe(0.5);
   expect(priceSubscriptionEvent(card, adapter, { ...event(100001), speed: "fast" }).amount).toBeNull();
+});
+
+test("the alert keeps a mixed hour's base and long TTL prices separate before summing", () => {
+  const f = createClaudeCodeAcceptanceFixture();
+  try {
+    const rates = structuredClone(f.rates);
+    rates.vendors.anthropic!.long_context_premium = true;
+    rates.vendors.anthropic!.models!["claude-haiku-5-5"] = card.vendors.anthropic!.models!["claude-haiku-5-5"]!;
+    const insert = f.db.query(`INSERT INTO claude_events(store,call_id,session_id,path,ts,model,in_uncached,in_cache_write,out_total)
+      VALUES('fixture-primary',?,'mixed',?,'2026-10-10T12:00:00.000Z','claude-haiku-5-5',?,1000,0)`);
+    for (const input of [99000, 100000]) insert.run(String(input), `${ARCHIVE_LOGICAL_ROOT}/claude/account-a/mixed.jsonl`, input);
+    fillUsageLedger(f.db, "claude", rates, ARCHIVE_LOGICAL_ROOT);
+    // $0.0599 input, plus 1K writes at each of the two bands.
+    expect(readMissingRates(f.db, rates)).toEqual({ tokens: 0, models: [], unknown_cache_ttl: [{
+      model: "claude-haiku-5-5", observed_provider: "anthropic", first_day: "2026-10-10", tokens: 201000,
+      lower_usd: 0.06065, upper_usd: 0.0611,
+    }] });
+  } finally { f.teardown(); }
 });
 
 test("reference windows distinguish long prices and threshold changes", () => {

@@ -1,6 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { ARCHIVE_LOGICAL_ROOT } from "../config/paths";
-import { createClaudeCodeAcceptanceFixture, RATES } from "./claude-code-capacity.fixture";
+import { createClaudeCodeAcceptanceFixture, measureAnalysis, RATES } from "./claude-code-capacity.fixture";
+import { TTL_COLUMNS, TTL_LIMBS } from "../db/usage-ledger";
+import { subscriptionRulesDigest } from "../db/usage-price-totals";
+import { readMissingRates } from "./missing-rates";
 import { compareDays, fillUsageLedger, ledgerDays, referenceDays } from "./usage-ledger.fixture";
 import { stepUsageLedger, usageLedgerState } from "./usage-ledger-producer";
 import { usageLedgerEvents } from "../db/usage-ledger-events";
@@ -241,6 +244,69 @@ test("a partially rated call keeps its computable buckets in the subtotal and ou
     }
     expect(compareDays(days, referenceDays(db, "claude", card))).toEqual([]);
   } finally { fixture.teardown(); }
+}, 60_000);
+
+test("unknown TTL upgrade resumes only affected facts in a mixed group and publishes exact additive bounds", () => {
+  const f = createClaudeCodeAcceptanceFixture();
+  try {
+    const card = structuredClone(RATES);
+    card.vendors.anthropic!.models!["claude-sonnet-fixture"]!.in_cache_write_5m = 3.750000001;
+    const day = "2026-09-16";
+    for (const [id, input, writes] of [["known", 1, 0], ["short", 100, 2], ["long", 200, 3]] as const) {
+      insertClaude(f.db, { call_id: id, ts: `${day}T08:00:00.000Z`, in_uncached: input, out_total: 0 });
+      f.db.query("UPDATE claude_events SET in_cache_write=? WHERE call_id=?").run(writes, id);
+    }
+    const fill = (rates = card) => fillUsageLedger(f.db, "claude", rates, ARCHIVE_LOGICAL_ROOT);
+    fill();
+    const snapshot = () => ({
+      days: ledgerDays(f.db, "claude"),
+      facts: f.db.query(`SELECT row_id,std_reason,act_reason,glb_reason,${TTL_COLUMNS.join(",")} FROM usage_ledger_facts
+        WHERE provider='claude' AND q_write_unknown>0 ORDER BY row_id`).all(),
+      hours: f.db.query(`SELECT hour,${TTL_COLUMNS.join(",")} FROM usage_ledger_hours WHERE provider='claude' AND t_write_unknown>0 ORDER BY hour`).all(),
+      reasons: f.db.query(`SELECT day,variant,tokens,${TTL_LIMBS.join(",")} FROM usage_ledger_day_reasons
+        WHERE provider='claude' AND reason='unknown_cache_ttl' ORDER BY day,variant`).all(),
+    });
+    const expected = snapshot();
+    expect(expected.facts).toHaveLength(2);
+    expect(expected.hours).toHaveLength(1);
+    expect(expected.hours[0]).toMatchObject({ std_ttl_lower_nano: 918750, act_ttl_lower_femto: 5, glb_ttl_upper_nano: 930000 });
+    expect(expected.reasons).toHaveLength(3);
+    for (const row of expected.reasons) expect(row).toMatchObject({ tokens: 305, ttl_lower_nano: 918750, ttl_lower_femto: 5, ttl_upper_nano: 930000 });
+    // Simulate the published, pre-migration facts with unchanged rate keys.
+    f.db.exec(`UPDATE usage_ledger_facts SET std_reason='missing_rate',act_reason='missing_rate',glb_reason='missing_rate',
+      ${TTL_COLUMNS.map(column => `${column}=NULL`).join(",")} WHERE provider='claude' AND q_write_unknown>0;
+      UPDATE usage_ledger_day_reasons SET reason='missing_rate',${TTL_LIMBS.map(column => `${column}=NULL`).join(",")}
+        WHERE provider='claude' AND reason='unknown_cache_ttl'`);
+    f.db.query("UPDATE usage_ledger_state SET rules_digest=?,rules_json=NULL WHERE provider='claude'").run(subscriptionRulesDigest(card, "claude", null));
+    expect(readMissingRates(f.db, card).tokens).toBe(305);
+    let revalued = 0;
+    for (let i = 0; i < 50; i++) {
+      const step = stepUsageLedger(f.db, "claude", card, ARCHIVE_LOGICAL_ROOT, 1);
+      revalued += step.revalued ?? 0;
+      if (step.revalued && revalued === 1) f.reopen();
+      if (step.complete) break;
+    }
+    expect(revalued).toBe(2);
+    expect(snapshot()).toEqual(expected);
+    const read = measureAnalysis(f.db, () => readMissingRates(f.db, card));
+    expect(read.rawOrFactQueries).toEqual([]);
+    expect(read.value).toEqual({ models: [], tokens: 0, unknown_cache_ttl: [{ observed_provider: "anthropic",
+      model: "claude-sonnet-fixture", tokens: 305, first_day: day, lower_usd: 0.000918750000005, upper_usd: 0.00093 }] });
+    f.reopen();
+    expect(stepUsageLedger(f.db, "claude", card, ARCHIVE_LOGICAL_ROOT)).toEqual({ complete: true, processed: 0 });
+    // Only the upper bound changes. A later source correction removes the other event from the range.
+    const next = structuredClone(card);
+    next.vendors.anthropic!.models!["claude-sonnet-fixture"]!.in_cache_write_1h = 7;
+    fill(next);
+    expect(readMissingRates(f.db, next).unknown_cache_ttl![0]!.upper_usd).toBe(0.000935);
+    f.db.exec("UPDATE claude_events SET cache_write_5m=2 WHERE call_id='short'");
+    fill(next);
+    expect(readMissingRates(f.db, next).unknown_cache_ttl![0]).toMatchObject({ tokens: 203, upper_usd: 0.000621 });
+    const incremental = snapshot();
+    discardLedger(f.db, "claude");
+    fill(next);
+    expect(snapshot()).toEqual(incremental);
+  } finally { f.teardown(); }
 }, 60_000);
 
 test("a conflict spanning two days is counted once and keeps the project subject of each day's marker", () => {

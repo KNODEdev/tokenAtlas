@@ -123,7 +123,8 @@ export interface AmountCoverage {
   unpriced_events: number;
   priced_tokens: number;
   unpriced_tokens: number;
-  reasons: Record<string, { events: number; tokens: number }>;
+  /** Bounds cover only the events counted under that reason. */
+  reasons: Record<string, { events: number; tokens: number; lower_usd?: number; upper_usd?: number }>;
 }
 
 export const CONTEXT_USAGE_KEYS = ["context_known_tokens", "context_long_tokens", "context_long_events",

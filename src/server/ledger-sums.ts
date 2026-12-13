@@ -8,7 +8,7 @@ import { codexEventOwner } from "./codex-event-owner";
 import { registerFreshness } from "../db/read-freshness";
 import { SubscriptionFactsPending } from "../db/subscription-facts";
 import { ACTIVITY_CUTOFF_MINUTES, activityColumn, LONG_CALL_OUT, ledgerMoneyDecimal, sqlProvider, TIMED_SUMS, USAGE_LEDGER_VERSION, type ActivityCutoff,
-  type TimedSums, type UsageLedgerProvider } from "../db/usage-ledger";
+  TTL_LIMBS, ttlBoundsOf, type TimedSums, type UsageLedgerProvider } from "../db/usage-ledger";
 import { usageLedgerReadiness } from "../db/usage-ledger-read";
 import { ledgerProviderOf, subscriptionAccountingAdapter, subscriptionAccountingAdapters, reportedUnitsPerUsd } from "./subscription-accounting-adapters";
 import type { RateCard } from "./pricing";
@@ -581,6 +581,22 @@ export function readMissingRateTokens(db: Database): MissingRateTokens[] {
         first_day: row.first_day });
   }
   return out;
+}
+
+/** Each call contributes once, at its own Standard rate, including its computable buckets. */
+export function readUnknownCacheTtl(db: Database) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_ledger_day_reasons'").get()) return [];
+  const rows = db.query(`SELECT r.provider, d.model, SUM(r.tokens) tokens, MIN(r.day) first_day,
+      ${TTL_LIMBS.map(column => `CAST(SUM(r.${column}) AS TEXT) ${column}`).join(", ")}
+    FROM usage_ledger_day_reasons r JOIN usage_ledger_dims d ON d.id=r.dim_id
+    WHERE r.reason='unknown_cache_ttl' AND r.variant='api_standard' AND d.model IS NOT NULL
+    GROUP BY r.provider,d.model ORDER BY tokens DESC,d.model`).all() as Array<Record<string, string | number> &
+      { provider: string; model: string; tokens: number; first_day: string }>;
+  return rows.map(row => {
+    const bounds = ttlBoundsOf(row)!;
+    return { provider: row.provider, model: row.model, tokens: row.tokens, first_day: row.first_day,
+      lower_usd: Number(bounds.lower_usd), upper_usd: Number(bounds.upper_usd) };
+  });
 }
 
 const HOUR_MS = 3_600_000;

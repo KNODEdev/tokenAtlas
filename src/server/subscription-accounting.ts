@@ -7,6 +7,7 @@ import { usageLedgerEventsFor, type LedgerEvent, type StoredPrice } from "../db/
 import { buildClaudeCodeCapacityReport, claudeCodeCapacitySummary, selectClaudeCodeCapacityReport } from "./claude-code-capacity";
 import { probeAccountingTime } from "./current/probe-accounting-time";
 import { analysisHash } from "../db/analysis";
+import { DecimalSum } from "../shared/decimal-amount";
 import type { Database } from "bun:sqlite";
 
 import { attachWindowEvidence } from "./subscription-evidence";
@@ -124,12 +125,22 @@ function loadProbes(sqlite: Database, adapter: SubscriptionAccountingAdapter, ac
   });
 }
 
+/** A detail row has one issue. Coverage retains every reason and its own event count. */
+function pricingIssue(reasons: Record<string, unknown>) {
+  if (reasons.invalid_usage || reasons.invalid_cache_totals) return "invalid_cache_totals" as const;
+  if (reasons.invalid_valuation) return "invalid_valuation" as const;
+  if (reasons.missing_rate) return "missing_rate" as const;
+  if (reasons.unknown_cache_ttl) return "unknown_cache_ttl" as const;
+  return null;
+}
+
 /** One register variant total as the report's coverage block. */
 function coverageOf(source: UsagePriceAmount): AmountCoverage {
   const priced_events = Number(source.pricedEvents), unpriced_events = Number(source.unpricedEvents);
   const reasons: AmountCoverage["reasons"] = {};
   for (const [reason, counted] of Object.entries(source.reasons))
-    reasons[reason] = { events: Number(counted.events), tokens: Number(counted.tokens) };
+    reasons[reason] = { events: Number(counted.events), tokens: Number(counted.tokens),
+      ...(counted.lower_usd !== undefined ? { lower_usd: Number(counted.lower_usd), upper_usd: Number(counted.upper_usd) } : {}) };
   const status = unpriced_events ? priced_events ? "partial" : "unpriced" : priced_events ? "complete" : "empty";
   const priced_subtotal = Number(source.pricedSubtotal);
   return { value: status === "complete" ? priced_subtotal : null, priced_subtotal, status,
@@ -482,8 +493,7 @@ function computeSubscriptionAccountingReport(ctx: Context, provider: string, opt
         amounts:{api_equivalent_usd:coverageOf(row.actual),chatgpt_credits:unavailable()},
         normalization:{standard_api_usd:coverageOf(row.standard),normalized_usd:unavailable(),
           standard_credits:unavailable(),extra_credits:unavailable()}});
-      // Rates, per-bucket costs and the pricing note follow from the dated rules for
-      // (model, day, speed), so one valuation of the group's own quantities reproduces them.
+      // The display sample can cross a context threshold. Coverage and issues follow stored calls.
       const sample={identity:"",account,ts:`${row.day}T00:00:00.000Z`,model:row.model,speed,home:row.home,
         precise_time:true,usage_valid:row.quality.invalid_token_events===0,
         quantities:{...row.tokens,out_thinking:row.reasoning}} as SubscriptionEvent;
@@ -493,7 +503,7 @@ function computeSubscriptionAccountingReport(ctx: Context, provider: string, opt
         quantities:{...row.tokens,out_thinking:row.reasoning},rates:rule.rates,costs:rule.costs,
         api_standard:row.standard.value===null?null:Number(row.standard.value),
         api_actual:row.actual.value===null?null:Number(row.actual.value),
-        pricing_source:rule.source,pricing_note:rule.note,pricing_issue:rule.reason});
+        pricing_source:rule.source,pricing_note:rule.note,pricing_issue:pricingIssue(row.actual.reasons)});
       const period=daily.get(row.day)??{account,start:row.day+"T00:00:00.000Z",end:new Date(Date.parse(row.day)+DAY).toISOString(),
         start_reset:false,end_reset:false,events:0,tokens:0,fast_tokens:0,unknown_tokens:0,api:0,credits:0,
         priced_tokens:0,priced_events:0,models:{}};
@@ -518,6 +528,15 @@ function computeSubscriptionAccountingReport(ctx: Context, provider: string, opt
   const report=blank(unique.duplicates);
   const groups = new Map<string, SubscriptionAccountingReport["breakdown"][number]>();
   const details = new Map<string, SubscriptionModelDetail>();
+  const ranges = new Map<AmountCoverage, { lower: DecimalSum; upper: DecimalSum }>();
+  const addPrice = (target: AmountCoverage, price: StoredPrice, tokens: number) => {
+    amount(target, price.amount, tokens, price.reason ?? "missing_rate");
+    if (!price.bounds) return;
+    const range = ranges.get(target) ?? { lower: new DecimalSum(), upper: new DecimalSum() };
+    range.lower.add(price.bounds.lower_usd);
+    range.upper.add(price.bounds.upper_usd);
+    ranges.set(target, range);
+  };
   const daily = new Map<string, NonNullable<SubscriptionAccountingReport["traffic_periods"]>[number]>();
   const homes = new Set<string>();
   for (const event of unique.events) {
@@ -531,14 +550,16 @@ function computeSubscriptionAccountingReport(ctx: Context, provider: string, opt
     const group = groups.get(key) ?? { day, model: event.model, speed: event.speed, account, home: event.source ?? null, events: 0, tokens: 0, amounts: emptyAmounts(), normalization: emptyNormalization() };
     group.events++; group.tokens += tokens; groups.set(key, group);
     for (const target of [report, group]) {
-      amount(target.amounts.api_equivalent_usd, actual.amount, tokens, actual.reason ?? "missing_rate");
-      amount(target.normalization.standard_api_usd, standard.amount, tokens, "missing_rate");
+      addPrice(target.amounts.api_equivalent_usd, actual, tokens);
+      addPrice(target.normalization.standard_api_usd, standard, tokens);
       for (const unavailable of [target.amounts.chatgpt_credits, target.normalization.standard_credits, target.normalization.extra_credits, target.normalization.normalized_usd]) amount(unavailable, null, tokens, "provider_conversion_unavailable");
     }
     // Rates, source and note describe the dated rule of (day, model, speed), the same for the whole group.
-    const rule = details.has(key) ? null : priceSubscriptionEvent(ctx.rateCards, adapter, event);
+    const issue = pricingIssue(group.amounts.api_equivalent_usd.reasons);
+    const rule = details.get(key)?.pricing_issue === issue ? null : priceSubscriptionEvent(ctx.rateCards, adapter, event);
     const row: SubscriptionModelDetail = details.get(key) ?? { day, model: event.model ?? "?", speed: event.speed, source: event.source ?? "?", calls: 0, tokens: 0,
       quantities: {}, rates: rule!.rates, costs: {}, api_standard: 0, api_actual: 0, pricing_source: rule!.source, pricing_note: rule!.note, pricing_issue: rule!.reason };
+    if (rule) { row.pricing_issue = issue; row.pricing_note = rule.note; }
     row.calls++; row.tokens += tokens;
     for (const [bucket, quantity] of Object.entries(event.quantities)) row.quantities[bucket] = (row.quantities[bucket] ?? 0) + quantity;
     for (const [bucket, cost] of Object.entries(actual.costs)) row.costs[bucket] = row.costs[bucket] === null || cost === null ? null : (row.costs[bucket] ?? 0) + cost;
@@ -551,6 +572,11 @@ function computeSubscriptionAccountingReport(ctx: Context, provider: string, opt
     period.models[event.model ?? "?"] = (period.models[event.model ?? "?"] ?? 0) + tokens;
     if (standard.amount !== null) { period.api += standard.amount; period.priced_tokens += tokens; period.priced_events++; }
     daily.set(day, period);
+  }
+  for (const [target, range] of ranges) {
+    const gap = target.reasons.unknown_cache_ttl!;
+    gap.lower_usd = Number(range.lower.toString());
+    gap.upper_usd = Number(range.upper.toString());
   }
   report.breakdown = [...groups.values()]; report.model_details = [...details.values()]; report.traffic_periods = [...daily.values()]; report.source_home_count = homes.size;
   return {report,scanEvents:unique.events.length,allImprecise:unique.events.every(e=>!e.precise_time),conflicts:unique.conflicts};

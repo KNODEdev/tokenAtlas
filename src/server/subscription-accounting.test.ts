@@ -1342,14 +1342,31 @@ describe("WP4d ledger-backed subscription accounting", () => {
 
   test("a partially rated event keeps its computable subtotal out of the priced subtotal", () => {
     const source = fixture();
-    // `in_cache_write_unknown` has no configured rate, so this event is unpriced overall
-    // while its other buckets are computable. Only fully priced events reach the subtotal.
+    // The full event is bounded, but only confirmed events belong in the priced subtotal.
     claude(source, { id: 1, store: "pc-a", call: "partial", ts: "2026-08-10T01:00:00Z", fresh: MILLION, write: 2 * MILLION, write5: MILLION });
     const opts = options("claude1", "2026-08-10", "2026-08-10");
     const { before, after } = beforeAndAfter(source, "claude", opts);
     expect(canonical(after)).toEqual(canonical(before));
-    expect(after.normalization.standard_api_usd).toMatchObject({ status: "unpriced", value: null,
-      priced_subtotal: 0, unpriced_events: 1, priced_events: 0 });
+    for (const coverage of [after.normalization.standard_api_usd, after.amounts.api_equivalent_usd,
+      after.breakdown[0]!.normalization.standard_api_usd]) {
+      expect(coverage).toMatchObject({ status: "unpriced", value: null, priced_subtotal: 0, unpriced_events: 1, priced_events: 0,
+        reasons: { unknown_cache_ttl: { events: 1, tokens: 3 * MILLION, lower_usd: 7, upper_usd: 8 } } });
+    }
+    expect(after.model_details![0]!.pricing_issue).toBe("unknown_cache_ttl");
+  });
+
+  test("only affected calls contribute to the range across priced, Fast and dated traffic", () => {
+    const source = fixture();
+    claude(source, { id: 1, store: "pc-a", call: "known", ts: "2026-08-10T01:00:00Z", fresh: MILLION });
+    claude(source, { id: 2, store: "pc-a", call: "ttl", ts: "2026-08-10T02:00:00Z", write: MILLION });
+    claude(source, { id: 3, store: "pc-a", call: "fast", ts: "2026-08-10T03:00:00Z", write: MILLION, speed: "fast" });
+    claude(source, { id: 4, store: "pc-a", call: "dated", ts: "2026-08-12T03:00:00Z", write: MILLION });
+    const { before, after } = beforeAndAfter(source, "claude", options("claude1", "2026-08-10", "2026-08-12"));
+    expect(canonical(after)).toEqual(canonical(before));
+    expect(after.amounts.api_equivalent_usd).toMatchObject({ status: "partial", value: null, priced_subtotal: 1,
+      reasons: { unknown_cache_ttl: { events: 3, tokens: 3 * MILLION, lower_usd: 39, upper_usd: 52 } } });
+    expect(after.normalization.standard_api_usd.reasons.unknown_cache_ttl).toMatchObject({ lower_usd: 36, upper_usd: 48 });
+    expect(after.model_details!.every(row => row.pricing_issue === "unknown_cache_ttl")).toBe(true);
   });
 
   test("a meter interval crossing midnight keeps its exact bounds while the day sums stay whole", () => {

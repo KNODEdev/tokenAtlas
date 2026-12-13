@@ -21,10 +21,14 @@ export type UsageLedgerProvider = string;
 /** Stored variant prefixes: dated standard-mode API rates, actual-mode rates, global usage's own rates. */
 export const USAGE_LEDGER_VARIANTS = { api_standard: "std", api_actual: "act", api_global: "glb" } as const;
 export type UsageLedgerVariant = keyof typeof USAGE_LEDGER_VARIANTS;
+/** Nullable limbs for just the events whose only gap is the cache-write lifetime. */
+export const TTL_LIMBS = ["ttl_lower_usd", "ttl_lower_nano", "ttl_lower_femto", "ttl_upper_usd", "ttl_upper_nano", "ttl_upper_femto"] as const;
+export const TTL_COLUMNS = Object.values(USAGE_LEDGER_VARIANTS).flatMap(prefix => TTL_LIMBS.map(limb => `${prefix}_${limb}`));
+const TTL_SCHEMA = TTL_COLUMNS.map(column => `${column} INTEGER`).join(", ");
 
 export const FEMTO_PER_NANO = 1_000_000n;
 export const FEMTO_PER_USD = 1_000_000_000_000_000n;
-const FEMTO_PER_TOKEN_SCALE = 9; // USD per 1M tokens -> femto-dollars per token: x 10^15 / 10^6
+export { femtoPerToken } from "../shared/decimal-amount";
 
 /**
  * A provider literal for SQL. Fact-table predicates name the provider literally so SQLite can use
@@ -136,10 +140,11 @@ CREATE TABLE IF NOT EXISTS usage_ledger_facts (
   m_product TEXT, m_reported_raw REAL, m_reported_conflict INTEGER, cwd TEXT, project_name TEXT,
   src_day TEXT NOT NULL, src_hash TEXT NOT NULL,
   ${valuationColumns("std")}, ${valuationColumns("act")}, ${valuationColumns("glb")}, resp_ms INTEGER,
-  gap_ms INTEGER, gap_from TEXT, billing_mode TEXT,
+  gap_ms INTEGER, gap_from TEXT, billing_mode TEXT, ${TTL_SCHEMA},
   PRIMARY KEY(provider, row_id)
 ) STRICT;
 ${BUILT_IN_LEDGER_PROVIDERS.flatMap(provider => usageLedgerFactIndexes(provider).create).join(";\n")};
+CREATE INDEX IF NOT EXISTS usage_ledger_unknown_writes ON usage_ledger_facts(provider, row_id) WHERE q_write_unknown>0;
 CREATE TABLE IF NOT EXISTS usage_ledger_days (
   provider TEXT NOT NULL, day TEXT NOT NULL, dim_id INTEGER NOT NULL,
   calls INTEGER NOT NULL, first_ts TEXT NOT NULL, first_key TEXT NOT NULL, last_ts TEXT NOT NULL,
@@ -157,12 +162,12 @@ CREATE TABLE IF NOT EXISTS usage_ledger_hours (
   calls INTEGER NOT NULL, first_ts TEXT NOT NULL, last_ts TEXT NOT NULL,
   t_uncached INTEGER NOT NULL, t_cache_read INTEGER NOT NULL, t_write_5m INTEGER NOT NULL,
   t_write_1h INTEGER NOT NULL, t_write_unknown INTEGER NOT NULL, t_out INTEGER NOT NULL, t_thinking INTEGER NOT NULL,
-  ${TIMED_COLUMNS},
+  ${TIMED_COLUMNS}, ${TTL_SCHEMA},
   PRIMARY KEY(provider, day, hour, dim_id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS usage_ledger_day_reasons (
   provider TEXT NOT NULL, day TEXT NOT NULL, dim_id INTEGER NOT NULL, variant TEXT NOT NULL, reason TEXT NOT NULL,
-  events INTEGER NOT NULL, tokens INTEGER NOT NULL,
+  events INTEGER NOT NULL, tokens INTEGER NOT NULL, ${TTL_LIMBS.map(column => `${column} INTEGER`).join(", ")},
   PRIMARY KEY(provider, day, dim_id, variant, reason)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS usage_ledger_dirty (
@@ -179,23 +184,14 @@ export function ensureUsageLedgerSchema(db: Database): void {
   db.transaction(() => db.exec(USAGE_LEDGER_SCHEMA_SQL)).immediate();
 }
 
-/**
- * A card rate (USD per 1M tokens) as femto-dollars per token, or null when it has more than nine
- * decimal places and so no exact integer form. The number's shortest round-trip spelling is the
- * rate, as the Codex ledger reads a legacy numeric card.
- */
-export function femtoPerToken(rate: number | string): bigint | null {
-  const text = typeof rate === "number" ? String(rate) : rate.trim();
-  const parsed = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text);
-  if (!parsed) return null;
-  const digits = parsed[1]! + (parsed[2] ?? ""), exponent = Number(parsed[3] ?? 0) - (parsed[2]?.length ?? 0) + FEMTO_PER_TOKEN_SCALE;
-  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 400) return null;
-  if (exponent >= 0) return BigInt(digits) * 10n ** BigInt(exponent);
-  const divisor = 10n ** BigInt(-exponent), value = BigInt(digits);
-  return value % divisor === 0n ? value / divisor : null;
-}
-
 export interface LedgerMoney { usd: bigint; nano: bigint; femto: bigint }
+/** Day reasons store one variant per row. Facts and hours prefix each variant's limbs. */
+export function ttlBoundsOf(row: Record<string, string | number | null | undefined>, prefix = "") {
+  if (row[`${prefix}ttl_lower_usd`] == null) return undefined;
+  const usd = (side: string) => ledgerMoneyDecimal(row[`${prefix}ttl_${side}_usd`]!, row[`${prefix}ttl_${side}_nano`]!,
+    row[`${prefix}ttl_${side}_femto`]!);
+  return { lower_usd: usd("lower"), upper_usd: usd("upper") };
+}
 export function splitFemto(total: bigint): LedgerMoney {
   if (total < 0n) throw new Error("Usage ledger amounts are never negative");
   return { usd: total / FEMTO_PER_USD, nano: total % FEMTO_PER_USD / FEMTO_PER_NANO, femto: total % FEMTO_PER_NANO };

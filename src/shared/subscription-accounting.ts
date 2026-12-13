@@ -37,7 +37,7 @@ export interface SubscriptionModelDetail {
   api_actual: number | null;
   pricing_source: string | null;
   pricing_note: string;
-  pricing_issue?: "missing_rate" | "unknown_mode" | "invalid_cache_totals" | null;
+  pricing_issue?: "missing_rate" | "unknown_mode" | "unknown_cache_ttl" | "invalid_cache_totals" | "invalid_valuation" | null;
 }
 
 export interface SubscriptionAnalysisExtensions {

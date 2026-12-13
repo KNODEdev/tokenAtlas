@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Database } from "bun:sqlite";
 import { readMissingRates } from "./missing-rates";
+import { TTL_LIMBS } from "../db/usage-ledger";
 import { isKnownUnpriced, isMarkedFree, type RateCard } from "./pricing";
 import { rateCardsFileReader } from "./rate-cards-file";
 import { unpricedModels, type WindowModelTraffic } from "./window-usage";
@@ -47,7 +48,8 @@ test("the summary comes from the stored missing_rate valuations, without known-u
     CREATE TABLE codex_price_ledger_aggregates(grain TEXT, day TEXT, dim_id INTEGER, api_reason TEXT, copy_state TEXT,
       uncached INTEGER, cached INTEGER, output INTEGER);
     CREATE TABLE usage_ledger_dims(id INTEGER PRIMARY KEY, provider TEXT, vendor TEXT, model TEXT);
-    CREATE TABLE usage_ledger_day_reasons(provider TEXT, day TEXT, dim_id INTEGER, variant TEXT, reason TEXT, events INTEGER, tokens INTEGER);
+    CREATE TABLE usage_ledger_day_reasons(provider TEXT, day TEXT, dim_id INTEGER, variant TEXT, reason TEXT, events INTEGER, tokens INTEGER,
+      ${TTL_LIMBS.map(column => `${column} INTEGER`).join(", ")});
     INSERT INTO codex_price_ledger_dims VALUES (1,'gpt-new-sol'),(2,'codex-auto-review'),(3,'gpt-5.5'),(4,'?');
     INSERT INTO codex_price_ledger_aggregates VALUES
       ('day','2026-10-01',1,'missing_rate','canonical',100,1000,10), ('day','2026-10-02',1,'missing_rate','canonical',1,2,3),
@@ -57,7 +59,7 @@ test("the summary comes from the stored missing_rate valuations, without known-u
     INSERT INTO usage_ledger_dims VALUES (10,'claude',NULL,'claude-new'),(11,'claude',NULL,'claude-opus-5-5'),(12,'glm','openrouter','stealth/x'),
       (13,'gemini',NULL,'claude-opus-4-6-thinking'),(14,'grok',NULL,'grok-new'),(15,'glm','opencode','x-preview-f-free'),
       (16,'glm','openrouter','vendor/model:free');
-    INSERT INTO usage_ledger_day_reasons VALUES
+    INSERT INTO usage_ledger_day_reasons(provider, day, dim_id, variant, reason, events, tokens) VALUES
       ('claude','2026-10-01',10,'api_standard','missing_rate',3,40), ('claude','2026-10-01',10,'api_actual','missing_rate',2,30),
       ('claude','2026-10-01',11,'api_actual','unknown_mode',9,900), ('glm','2026-10-01',12,'api_global','missing_rate',4,80),
       ('gemini','2026-10-01',13,'api_actual','missing_rate',1,7),
