@@ -541,9 +541,12 @@ export function readCodexLedgerGroups(db: Database, range: LedgerRange = {}): Le
   const storedColumns = `day,dim_id,api_band,credit_band,api_reason,credit_reason,api_zero,credit_zero,copy_state,
     calls,first_ts,last_ts,${quantities.join(",")},api_whole_hi,api_whole_lo,api_fraction_hi,api_fraction_lo,
     credit_whole_hi,credit_whole_lo,credit_fraction_hi,credit_fraction_lo,${TIMED_SUMS.join(",")}`;
-  const fromEvents = (part: LedgerRange, hour: string) => {
+  // `shortSlice`: both instants bound less than two hours of calls. Unhinted, SQLite probes the dimension index once
+  // per selected dimension (thousands for one account's sources) to find the few calls the time index reads directly.
+  const fromEvents = (part: LedgerRange, hour: string, shortSlice: boolean) => {
     const edge = predicate(part, "e");
-    return { sql: `SELECT ${hour}${groupKeys},${baseValues} FROM codex_price_ledger_events e WHERE admitted=1 AND copy_state<>'pending' AND ${edge.sql}
+    return { sql: `SELECT ${hour}${groupKeys},${baseValues} FROM codex_price_ledger_events e${shortSlice ? " INDEXED BY codex_price_ledger_events_time" : ""}
+      WHERE admitted=1 AND copy_state<>'pending' AND ${edge.sql}
       GROUP BY ${hour ? "hour," : ""}day,dim_id,api_band,credit_band,COALESCE(api_reason,''),COALESCE(credit_reason,''),${zeroAmount("api")},${zeroAmount("credit")},copy_state`,
       params: edge.params };
   };
@@ -553,12 +556,15 @@ export function readCodexLedgerGroups(db: Database, range: LedgerRange = {}): Le
     grouped = `SELECT ${hourSelect}${storedColumns} FROM codex_price_ledger_aggregates a WHERE grain='${grain}' AND ${p.sql}`;
   } else if (!parts) {
     p = predicate(range, "e");
-    grouped = fromEvents(range, hourGrouped).sql;
+    // Two bounds without a whole hour between them (`instantParts`); an open end or a filter the sums do not carry keeps the planner's choice.
+    const noWholeHour = range.fromMs !== undefined && range.toMs !== undefined && range.instantValidity === undefined && range.copyPaths === undefined;
+    grouped = fromEvents(range, hourGrouped, noWholeHour).sql;
   } else {
     // Whole hours of an instant range from the stored hour sums, the cut hours at its ends from the calls, summed into one group each.
     const hours = predicate({ ...range, fromMs: undefined, toMs: undefined, startInclusive: undefined, endInclusive: undefined }, "a");
     const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-    const edges = parts.edges.map(edge => fromEvents(edge, "CAST(floor(instant_ms/3600000.0) AS INTEGER) hour,"));
+    // Each edge lies inside one calendar hour.
+    const edges = parts.edges.map(edge => fromEvents(edge, "CAST(floor(instant_ms/3600000.0) AS INTEGER) hour,", true));
     p = { sql: "", params: [day(parts.hours[0] * 3_600_000 - 86_400_000), day(parts.hours[1] * 3_600_000 + 86_400_000), parts.hours[0], parts.hours[1],
       ...hours.params, ...edges.flatMap(edge => edge.params)] };
     const summed = ["calls", ...quantities, "api_whole_hi", "api_whole_lo", "api_fraction_hi", "api_fraction_lo", "credit_whole_hi", "credit_whole_lo",
