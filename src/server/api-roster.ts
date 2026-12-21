@@ -11,6 +11,7 @@ import { readWindowIntervals, WindowUsagePreparing, readSpanSums, readWindowSums
 import { unpricedModels } from "./window-usage-presentation";
 import { grokRollingId } from "./grok-gauge-spans";
 import type { AppContext } from "./app-context-types";
+import { undeclaredProfiles } from "./undeclared-profiles";
 import { accountResolverOf, distinctSubscriptions, planLabel } from "./account-scope";
 import { round2 } from "./api-report-values";
 import type { GeminiAccountState } from "../providers/adapters/gemini";
@@ -340,7 +341,8 @@ function readRoster(ctx: AppContext, url: URL): Response {
     if (row.limit_id === "codex" && row.resets_at_iso && nowMs < Date.parse(row.resets_at_iso))
       consider(row.account, row.ts, row.plan_type);
   }
-  const codexSubscriptions = distinctSubscriptions(ctx).filter(
+  const subscriptions = distinctSubscriptions(ctx);
+  const codexSubscriptions = subscriptions.filter(
     (entry) => (entry.vendor || "codex") === "codex"
   );
   // The gauge/cycle card is Codex-only: the last eleven stored windows of the account's counter.
@@ -472,9 +474,8 @@ function readRoster(ctx: AppContext, url: URL): Response {
       accounts.push({ ...preparingRosterEntry("claude", account, "declared", cfg.plan, `${account} (${cfg.plan})`), claude_meters: meters });
     }
   }
-  // Gemini cards come from the declarations; the pool file is only where the
-  // probe finds workers, and it exists on one machine.
-  const geminiDeclared = distinctSubscriptions(ctx).filter((entry) => entry.vendor === "gemini");
+  // The pool file locates workers on one machine. It is not the list of accounts.
+  const geminiDeclared = subscriptions.filter((entry) => entry.vendor === "gemini");
   if (geminiDeclared.length > 0) {
     const poolById = new Map(loadPool().map((acc) => [acc.id.toLowerCase(), acc]));
     const states = latestGeminiState(ctx.sqlite);
@@ -600,7 +601,8 @@ function readRoster(ctx: AppContext, url: URL): Response {
       ...(activity.get(id.toLowerCase()) ?? EMPTY_SUBSCRIPTION_ACTIVITY),
       // Cross-machine probe state: newest good sample from any PC plus the
       // per-machine success/error trail behind it.
-      probe: provider ? cardProbeHealth(cards, provider, id, nowMs) : null,
+      probe: provider ? { ...cardProbeHealth(cards, provider, id, nowMs),
+        ...(discovered ? { undeclared: undeclaredProfiles(provider, ctx.accounts.sources ?? [], discovered.profiles) } : {}) } : null,
     };
     if (provider !== "codex") return { ...account, ...era, capabilities,
       plan: ctx.vendorDiscovery?.accounts.find(a=>a.id === id)?.plan ?? account.plan };

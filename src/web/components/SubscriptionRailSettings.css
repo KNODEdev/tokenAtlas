@@ -1,4 +1,6 @@
 .subscription-rail-settings { width: min(960px, 100vw); }
+.subscription-rail-settings__inactive { margin-bottom: var(--s-6); }
+.subscription-rail-settings__reset { margin-left: var(--s-3); padding: 0 var(--s-2); color: var(--accent); text-decoration: none; }
 .subscription-rail-settings__scroll { overflow-x: auto; }
 .subscription-rail-settings__table { width: 100%; min-width: 800px; border-collapse: collapse; text-align: left; font-size: var(--fs-4); }
 .subscription-rail-settings__table th,

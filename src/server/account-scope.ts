@@ -7,6 +7,7 @@ import { normEraVendor } from "./eras";
 import { codexEventOwnedBy } from "./codex-event-owner";
 import { codexAccountSelector, codexTableHomes } from "./codex-source-account";
 import { claudeAccountId } from "./claude-limit";
+import { detectedSubscriptions } from "./report-subscriptions";
 
 export function normPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -92,18 +93,12 @@ export function distinctSubscriptions(ctx: AppContext): SubscriptionAccount[] {
     if (!first.source_home) first.source_home = sub.source_home;
     if (!first.note) first.note = sub.note;
   }
-  for (const account of ctx.codexDiscovery?.accounts ?? []) {
-    if (!byId.has(account.id.toLowerCase())) byId.set(account.id.toLowerCase(), {
-      id: account.id, vendor: "codex", home: "", account: account.email ?? undefined,
-      note: "Account detected from a ChatGPT login. Historical transcripts require a source declaration.",
-    });
-  }
-  for (const account of ctx.vendorDiscovery?.accounts ?? []) {
-    if (normEraVendor(account.vendor) === "claude" && !claudeAccountId(account.id)) continue;
-    if (!byId.has(account.id.toLowerCase())) byId.set(account.id.toLowerCase(), {
-      id: account.id, vendor: account.vendor, home: "", account: account.email ?? undefined,
-      note: "Automatically detected account. Historical traffic requires a source declaration.",
-    });
+  for (const sub of detectedSubscriptions(ctx)) {
+    const key = sub.id.toLowerCase();
+    const profiles = sub.vendor === "codex" ? ctx.codexDiscovery?.accounts : ctx.vendorDiscovery?.accounts;
+    const login = profiles?.find(a => a.id.toLowerCase() === key);
+    byId.set(key, { ...sub, account: login?.email ?? undefined,
+      note: "Automatically detected account. Usage follows the recorded account periods." });
   }
   return [...byId.values()];
 }

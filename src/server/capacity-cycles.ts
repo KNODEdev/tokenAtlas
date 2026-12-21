@@ -4,7 +4,7 @@ export { CODEX_COUNTERS } from "../shared/codex-counters";
 import type { CodexComparisonWindow } from "../shared/codex-accounting";
 import type { CapacityCyclesEntry, CapacityCyclesResponse } from "../shared/capacity-cycles";
 import { parseCapacityCounter } from "../shared/manual-capacity";
-import { ledgerProviderOf } from "./subscription-accounting-adapters";
+export { usageProviderOf as capacityProviderOf } from "./report-subscriptions";
 import { readManualCapacity } from "./manual-capacity";
 import { loadPlans } from "./plans";
 import { loadPlansCatalog } from "./plans-catalog";
@@ -17,11 +17,6 @@ import { codexLimitCounter } from "./codex-limit-windows";
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const validDay = (value: string) => DAY.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
-/** The register provider of a declared subscription: Codex or a shared-ledger provider (as window-screens.ts). */
-export function capacityProviderOf(vendor: string | undefined): string | null {
-  const name = (vendor || "codex").toLowerCase();
-  return ["codex", "openai"].includes(name) ? "codex" : ledgerProviderOf(name)?.id ?? null;
-}
 export const capacityCounterLabel =(counter: string) => {
   const parts = parseCapacityCounter(counter);
   return parts ? [parts[0], parts[1], `${parts[2]}m`].filter(Boolean).join(" · ") : counter;

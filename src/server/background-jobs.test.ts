@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureWindowAnswersSchema, readWindowAnswer, windowAnswerMarkSeq } from "../db/window-answers";
 import { installAnalysisTracking } from "../db/analysis";
 import { BacklogProgress, ProgressRegistry } from "../sync/progress";
 import { createClaudeCodeAcceptanceFixture } from "./claude-code-capacity.fixture";
@@ -34,6 +35,25 @@ test("a failing job is reported by scope while the other jobs of the turn still 
     // A job before it (the current projection) and one after it (limit windows) still wrote.
     expect((fixture.db.query("SELECT COUNT(*) n FROM current_projection_dirty").get() as { n: number }).n).toBeGreaterThan(0);
     expect(rows(fixture, "limit_window_inputs")).not.toEqual(limitInputs);
+  } finally { fixture.teardown(); }
+}, 30000);
+
+test("a completed answer commits before a backlog yields the writer", () => {
+  const fixture = withEmptyCodexSource(createClaudeCodeAcceptanceFixture());
+  try {
+    const { db } = fixture;
+    ensureWindowAnswersSchema(db);
+    const route = "/api/codex-accounting", key = "ready";
+    const turn = turnOf(fixture, () => !readWindowAnswer(db, route, key));
+    const result = runBackgroundTurn({ ...turn, answers: [{
+      route, key, family: "f", configuration: "c", checked: windowAnswerMarkSeq(db), builtAt: 1,
+      scope: { provider: "codex", account: "seat", fromMs: 0, untilMs: null },
+      expiresAt: null, version: "1", headers: [], status: 200, body: "{}",
+    }] });
+    expect(result.answersStored).toBe(true);
+    expect(readWindowAnswer(db, route, key)?.body).toBe("{}");
+    expect(result.registersPending).toBeUndefined();
+    expect(result.catchUpNeeded).toBe(false);
   } finally { fixture.teardown(); }
 }, 30000);
 

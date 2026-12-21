@@ -116,6 +116,8 @@ export const CLAUDE_WINDOW_CONTEXT_RULE = "claude-window-context-1";
 
 export interface WindowReadingSums {
   ts: string; usage: ContextRunningUsage;
+  /** Multi-source windows only. Changed paired API totals keyed by the index in cycle.sources. */
+  source_totals?: [index: number, amount: number][];
   /** Sources and models first seen after the previous reading. */
   homes: string[]; models: Array<string | null>;
   /** Claude: counted traffic per model after the previous reading, the UTC days first seen in it, and running product totals. */

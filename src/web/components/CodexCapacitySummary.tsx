@@ -19,6 +19,8 @@ import { CapacityTokenTypes } from "./CapacityTokenTypes";
 import { CapacityCycleList, capacityUnitLabel, deviationColor, signedDeviation } from "./CapacityCycleList";
 import { capacityMarkerType, readCapacityMarkerTypes, writeCapacityMarkerTypes, type CapacityMarkerType } from "../lib/capacity-marker-visibility";
 import { CapacityBeforeAfter } from "./CapacityBeforeAfter";
+import { LimitShareChart } from "./LimitShareChart";
+import { ShareBar, useShareReader } from "./LimitShare";
 
 const cycleStart = (w: Window) => Date.parse(w.cycle_start ?? w.start);
 const cycleEnd = (w: Window) => Date.parse(w.cycle_end ?? w.reset);
@@ -40,10 +42,12 @@ export function writeCapacityReportTab(tab: CapacityReportTab) {
 export { capacityUnitLabel };
 
 /** Running cycle, latest closed measurement and the canonical median. */
-function CapacityTiles({ rows, allRows, unit, basis, median, minObservedPercent }: {
+function CapacityTiles({ rows, allRows, unit, basis, median, minObservedPercent, scope }: {
   rows: Window[]; allRows: Window[]; unit: CapacityUnit; basis: CapacityBasis; median: CanonicalMedian; minObservedPercent: number;
+  scope?: CycleAnalysisScope;
 }) {
   const { t, locale } = useI18n();
+  const readShare = useShareReader();
   const unitFormat = capacityUnitFormat(unit, locale);
   // Dollars carry "$" and tokens a magnitude suffix; a bare credit count needs its unit named.
   const credits = unit === "credits_low" ? t("credits", "kred.") : null;
@@ -61,6 +65,7 @@ function CapacityTiles({ rows, allRows, unit, basis, median, minObservedPercent 
   const runningTile = (() => {
     if (!running) return <Kpi label={t("Current cycle", "Bieżący cykl")} value="—" visual={<Track />} caption={t("no running cycle in this range", "brak trwającego cyklu w tym zakresie")} />;
     const elapsed = (now - cycleStart(running)) / (cycleEnd(running) - cycleStart(running)) * 100;
+    const share = readShare({ account: running.account, provider: scope?.provider, counter: scope?.options.counter, cycle: running });
     const full = capacityFull(running, unit, basis);
     const reset = `${running.cycle_end_basis === "scheduled" ? t("scheduled reset", "reset planowo") : t("reset", "reset")} ${when(cycleEnd(running))}`;
     const estimate = full !== null
@@ -68,8 +73,10 @@ function CapacityTiles({ rows, allRows, unit, basis, median, minObservedPercent 
       : capacityMissingReason(running, basis) ?? t("no capacity estimate yet", "brak szacunku pojemności");
     return <Kpi label={`${t("Current cycle", "Bieżący cykl")} · ${t("since", "od")} ${when(cycleStart(running))}`}
       value={<>{n(running.end_percent)}{unitMark("%")}</>}
-      visual={<Track fill={running.end_percent} tick={elapsed} title={t("Meter used · mark: elapsed cycle time", "Zużyty licznik · kreska: czas, który minął")} />}
-      caption={`${reset} · ${estimate}`} />;
+      visual={<Track fill={running.end_percent} tick={elapsed} title={t("Meter used · mark: elapsed cycle time", "Zużyty licznik · kreska: czas, który minął")}>
+        {share?.split && <ShareBar split={share.split} />}
+      </Track>}
+      caption={share ? <><span className="limit-share-text" title={share.title}>{share.text} {share.split && t("of the full limit", "całego limitu")}</span> · {reset}</> : `${reset} · ${estimate}`} />;
   })();
 
   const lastTile = (() => {
@@ -165,7 +172,9 @@ export function CodexCapacitySummary({ windows, allWindows, baseline, current, o
 
   return <section className="capacity-report" aria-label={t("Subscription capacity comparison", "Porównanie pojemności subskrypcji")}>
     {mode !== "methodology" && <>
-      <CapacityTiles rows={rows} allRows={everyCycle} unit={activeUnit} basis={basis} median={median} minObservedPercent={minObservedPercent} />
+      <CapacityTiles rows={rows} allRows={everyCycle} unit={activeUnit} basis={basis} median={median} minObservedPercent={minObservedPercent} scope={analysisScope} />
+      {(tab === "history" || tab === "cycles") && <LimitShareChart windows={allRows}
+        provider={analysisScope?.provider} counter={analysisScope?.options.counter} />}
 
       {/* Every view stays mounted (hidden when not chosen), so choices made in one survive a switch. */}
       <div className="capacity-tab-panel">

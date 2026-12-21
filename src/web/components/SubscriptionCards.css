@@ -29,7 +29,18 @@
   display: block; width: 100%; min-width: 0; text-align: left; background: transparent; border: 0; border-top: var(--rule);
   padding: var(--s-6) var(--s-7); cursor: pointer; font-family: var(--font-sans); color: var(--text); line-height: 1.45;
 }
-.sub-period-link { margin: 0 var(--s-6) var(--s-3); font-size: var(--fs-3); }
+/* Plan-period edit: a pencil at the end of the account line, aligned by the row's padding and the name line's height. */
+.sub-card-slot { position: relative; }
+.sub-card-slot.has-hide .sub-card-account { padding-right: var(--s-9); }
+.sub-card-slot.has-hide.has-edit .sub-card-account { padding-right: calc(var(--s-9) * 2); }
+.rail-icon-button.sub-period-edit, .rail-icon-button.sub-hide {
+  position: absolute; right: calc(var(--s-7) - var(--s-1)); top: calc(var(--s-6) + var(--fs-5) * 1.3 + var(--s-1));
+  height: calc(var(--fs-3) * 1.45); display: flex; align-items: center; color: var(--faint);
+}
+.rail-icon-button.sub-period-edit:hover, .rail-icon-button.sub-hide:hover { color: var(--text); }
+.subs-rail.is-compact .sub-period-edit, .subs-rail.is-compact .sub-hide { right: var(--s-5); top: calc(var(--s-5) + var(--fs-5) * 1.3 + var(--s-1)); }
+.has-edit .sub-hide { transform: translateX(-100%); }
+.sub-card-slot:not(:hover):not(:focus-within) .sub-hide { opacity: 0; pointer-events: none; }
 .sub-card:hover { background: var(--raised); }
 /* The rails' selection is a neutral band (user 2026-10-10): a sea-blue wash this large read as a second colour. */
 .sub-card[aria-pressed="true"] { background: var(--band); }
@@ -51,6 +62,11 @@
 .sub-card-pct.is-stale { color: var(--muted); }
 .sub-card-pct.is-money { font-size: var(--fs-7); color: var(--text); }
 .sub-card-estimate { font-family: var(--font-figure); font-size: var(--fs-5); font-weight: var(--fw-medium); color: var(--muted); white-space: nowrap; }
+.sub-card-share { font-size: var(--fs-3); font-weight: var(--fw-medium); color: var(--accent); white-space: nowrap; }
+.sub-card-share-key { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; margin-top: var(--s-2); font-size: var(--fs-3); color: var(--muted); }
+.sub-card-share-key > i { width: var(--s-4); height: var(--s-4); border-radius: var(--r-bar); }
+.sub-card-bar:has(.limit-share-track) { height: var(--s-5); }
+.subs-rail.is-compact .sub-card-second .sub-card-share { order: 1; flex-basis: 100%; }
 .sub-card-note { font-size: var(--fs-3); color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub-card-pace { margin-left: auto; font-family: var(--font-figure); font-size: var(--fs-4); font-weight: var(--fw-medium); white-space: nowrap; }
 .sub-card-bar { display: block; position: relative; height: 7px; margin-top: var(--s-3); background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-bar); overflow: hidden; }
@@ -64,6 +80,8 @@
 .sub-card-row .is-muted { color: var(--muted); }
 .sub-card-second { display: flex; align-items: center; gap: var(--s-3); margin-top: var(--s-2); font-size: var(--fs-2); color: var(--faint); min-width: 0; }
 .sub-card-second > b { font-weight: var(--fw-semibold); }
+.sub-card-second:has(.sub-card-share) { flex-wrap: wrap; }
+.sub-card-second .sub-card-share { font-size: inherit; }
 .sub-card-second .sub-card-bar { flex: 1; height: 5px; margin-top: 0; }
 .sub-card-money { color: var(--text); }
 /* Credit pools of the current window: a separate thin bar under the card, one segment per package. */

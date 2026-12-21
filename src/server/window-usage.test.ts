@@ -78,6 +78,11 @@ test("every window gets canonical full-cycle and paired sums, exclusions, rail f
   expect(tokensByLocalDay(week.rail)!.reduce((total, day) => total + day.tokens, 0)).toBe(220_000);
   // Running sums at each reading: the reading at 40% has the call before it, the one at 80% both.
   expect(week.readings.map(reading => reading.usage.events)).toEqual([0, 1, 2]);
+  expect(week.readings.map(r => (r.source_totals ?? []).map(([index, value]) => {
+    const source = week.cycle.sources[index]!;
+    expect(value).toBe(source.api_normalized ?? source.api_standard);
+    return source.name;
+  }))).toEqual([[], ["/archive"], ["/laptop"]]);
   expect(intervalSums(week, week.readings[1]!.ts, week.readings[2]!.ts)).toMatchObject({ usage: { events: 1 }, homes: ["/laptop"] });
   expect(week.slices.reduce((total, slice) => total + slice.tokens.out_total, 0)).toBe(20_000);
   expect(sums.get(open!.id)!.cycle.cycle_usage.events).toBe(1);
@@ -190,6 +195,25 @@ test("a vanished window loses its row; readers never read the ledger", () => {
   // Reading sums is a row lookup: without the ledger tables it still answers.
   db.exec("DROP TABLE codex_price_ledger_aggregates; DROP TABLE codex_price_ledger_events");
   expect(readWindowSums(db, "codex", "codex1", COUNTER, windowsOf(db), ["rail"]).size).toBe(2);
+});
+
+test("a large queue publishes the open window first and resumes through non-adjacent overlaps", () => {
+  const db = database();
+  // The earliest cycle extends past the middle one and overlaps the last.
+  db.exec("UPDATE limit_windows SET end_ts='2026-09-16T18:00:00.000Z' WHERE seq=0");
+  settle(db);
+  const reference = expectTableIsFull(db);
+  const latest = windowsOf(db).at(-1)!;
+  db.exec("DELETE FROM window_usage");
+  db.exec("INSERT INTO window_usage_pending SELECT provider,account,counter,window_id FROM limit_windows");
+  const add = db.query("INSERT INTO window_usage_pending VALUES('codex','codex1',?,?)");
+  for (let i = 0; i < 40; i++) add.run(COUNTER, "removed-" + i);
+  const first = advanceWindowUsage(db, { rateCards: card, nowMs: Date.parse("2026-09-17"), budgetMs: 0 });
+  expect(first).toMatchObject({ pending: true, progressed: true });
+  expect(db.query("SELECT window_id FROM window_usage").all()).toEqual([{ window_id: latest.id }]);
+  settle(db);
+  expect(table(db)).toEqual(reference);
+  expect(db.query("SELECT 1 FROM window_usage_pending").get()).toBeNull();
 });
 
 test("a first fill in turns of one window stores the rows of one long turn and of the reference", () => {

@@ -134,6 +134,16 @@ export function windowAnswerMarkSeq(db: Database): number {
 const OVERLAP = `(m.provider=a.provider OR m.provider='*' OR a.provider='*') AND (m.account='*' OR a.account='*' OR m.account=a.account)
   AND m.from_ms < COALESCE(a.until_ms, ${OPEN_END}) AND COALESCE(m.until_ms, ${OPEN_END}) > a.from_ms`;
 
+/** Bound the negative lookup to one snapshot. A truncated list proves nothing. */
+export function windowMarkFilter(db: Database, checked: number): (scope: AnswerScope) => boolean {
+  const limit = 128;
+  const pairs = db.query(`SELECT DISTINCT provider,account FROM window_answer_marks
+    WHERE seq > ? LIMIT ?`).all(checked, limit + 1) as Pick<AnswerScope, "provider" | "account">[];
+  const overlaps = (a: string, b: string) => a === b || a === ANSWER_SCOPE_ALL || b === ANSWER_SCOPE_ALL;
+  return scope => pairs.length > limit || pairs.some(pair =>
+    overlaps(pair.provider, scope.provider) && overlaps(pair.account, scope.account));
+}
+
 /** Whether a mark newer than `checked` overlaps the scope. */
 export function windowAnswerMarkedSince(db: Database, scope: AnswerScope, checked: number): boolean {
   if (!hasWindowAnswers(db)) return false;

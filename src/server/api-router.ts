@@ -10,6 +10,7 @@ import { ResponseCache, cacheKey, CLOCK_CACHEABLE_ROUTES, CACHEABLE_ROUTES } fro
 import { ratesWithoutAuthoritativeCodexPolicy, codexLedgerRequestStamp } from "./codex-ledger-request";
 import { vendorDiscoveryIdentity } from "./vendor-discovery";
 import { handleWindowEndOverrides } from "./window-end-overrides";
+import { handleLimitShares } from "./limit-shares";
 import { manualCapacityStamp, handleManualCapacity } from "./manual-capacity";
 import { CoalescedReads, cancelledRead } from "./coalesced-read";
 import { createDirectRead } from "./direct-read";
@@ -298,6 +299,7 @@ export function createFetchHandler(ctx: AppContext) {
     if(url.pathname==='/api/project-plan'&&req.method==='GET')return Response.json(readProjectPlanConversion(ctx.sqlite,ctx.plansCatalog,url.searchParams.get('project')??undefined,[...url.searchParams.getAll('plan'),...(url.searchParams.get('plans')??'').split(',').filter(Boolean)],Date.now(),contextRequested(url)));
     if (url.pathname === "/api/manual-capacity") return handleManualCapacity(req);
     if (url.pathname === "/api/window-end-overrides") return handleWindowEndOverrides(req, ctx.sqlite);
+    if (url.pathname === "/api/limit-shares") return handleLimitShares(ctx, req);
     // Codex accounting is on the exception list (data-read.ts): the subscription route's Codex provider is the same report.
     // A request it refuses (no subscription, invalid dates) is answered here, before any work is queued.
     const codexProvider = url.pathname === "/api/subscription-accounting" && ["codex", "openai"].includes(url.searchParams.get("provider")?.toLowerCase() ?? "");
@@ -564,6 +566,7 @@ export function createFetchHandler(ctx: AppContext) {
     if (currentPath) {
       const current = handleCurrentRequest({
         sqlite: ctx.sqlite, accounts: ctx.accounts,
+        codexDiscovery: ctx.codexDiscovery, vendorDiscovery: ctx.vendorDiscovery,
         attributionBlocked: Boolean(ctx.homeConflict || ctx.eraErrors?.length),
       }, req);
       if (current) return current;

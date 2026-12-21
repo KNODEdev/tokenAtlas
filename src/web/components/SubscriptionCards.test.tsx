@@ -5,7 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { RosterAccount, RosterProbe, RosterResponse } from "../lib/api";
 import { setLanguage } from "../lib/i18n";
 import { buildAllCard, buildRoster, groupRoster, type RosterCard } from "../lib/roster";
-import { chooseOption, findByAttribute, installTestDom, invoke } from "../lib/test-dom-harness";
+import { chooseOption, findByAttribute, findByText, installTestDom, invoke } from "../lib/test-dom-harness";
+import { RAIL_PINNED_KEY, useSubscriptionVisibility } from "../lib/subscription-visibility";
+import { Picker } from "./ui";
 import { setMissingRates } from "../lib/missing-rate";
 import {
   INACTIVE_EXPANDED_KEY,
@@ -316,6 +318,110 @@ describe("archive line", () => {
       expect(toggles).toBe(1);
     } finally {
       await act(async () => root.unmount());
+      restore();
+    }
+  });
+});
+
+describe("subscription visibility", () => {
+  const rows = cards([{ id: "main", vendor_account: "main@example.test" },
+    { id: "old", vendor_account: "old@example.test", ...CLOSED }, { id: "past", ...CLOSED }]);
+  function Panel({ select, items = rows }: { select: (id: string) => void; items?: RosterCard[] }) {
+    const visibility = useSubscriptionVisibility();
+    return <>
+      <SubscriptionRail cards={items} selected="main" onSelect={select} visibility={visibility} />
+      <Picker ariaLabel="Subscription" value="main" onChange={select} options={items.map(c => ({
+        title: c.id, value: c.id, muted: !c.active, concealed: !visibility.visible("card:" + c.id, c.group, c.active),
+      }))} />
+    </>;
+  }
+
+  it("pins just one archived account, persists overrides, and lets the user show or hide all inactive accounts", async () => {
+    setLanguage("en");
+    const { host, restore } = installTestDom(), root = createRoot(host as unknown as Element);
+    const old = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+      getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value),
+    } });
+    const row = (id: string) => findByAttribute(host, "data-subscription", id);
+    const open = () => invoke(findByAttribute(host, "data-rail-settings", "true")!, "onClick");
+    const change = (id: string) => invoke(findByAttribute(host, "data-visibility", "card:" + id)!, "onChange");
+    const picks: string[] = [];
+    const render = (items = rows) => act(async () => root.render(<Panel select={id => picks.push(id)} items={items} />));
+    try {
+      await render();
+      expect(row("old")).toBeNull();
+      await open();
+      await change("old");
+      expect(row("old")).not.toBeNull();
+      expect(row("past")).toBeNull();
+      expect(JSON.parse(store.get(RAIL_PINNED_KEY)!)).toEqual(["card:old"]);
+      await act(async () => root.render(null));
+      await render();
+      expect(row("old")).not.toBeNull();
+      await invoke(findByAttribute(host, "data-inactive-line", "1")!, "onClick");
+      expect(row("past")).not.toBeNull();
+      await invoke(findByAttribute(host, "data-inactive-line", "1")!, "onClick");
+      expect(row("old")).not.toBeNull();
+      expect(row("past")).toBeNull();
+      await invoke(findByAttribute(host, "aria-label", "Hide account · main@example.test")!, "onClick");
+      expect(row("main")).toBeNull();
+      await open();
+      await invoke(findByText(host, "BUTTON", "Hide all")!, "onClick");
+      expect(row("old")).toBeNull();
+      await invoke(findByText(host, "BUTTON", "Show all")!, "onClick");
+      expect(row("old")).not.toBeNull();
+      expect(row("past")).not.toBeNull();
+      expect(row("main")).toBeNull();
+      await change("old");
+      expect(row("old")).toBeNull();
+      expect(row("past")).not.toBeNull();
+      await invoke(findByAttribute(host, "aria-label", "Restore automatic visibility · old@example.test")!, "onClick");
+      expect(row("old")).not.toBeNull();
+      await invoke(findByText(host, "BUTTON", "Hide all")!, "onClick");
+      await render(rows.map(c => c.id === "past" ? { ...c, active: true } : c));
+      expect(row("past")).not.toBeNull();
+      expect(row("old")).toBeNull();
+      expect(picks).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+      if (old) Object.defineProperty(globalThis, "localStorage", old);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+      restore();
+    }
+  });
+
+  it("uses the same visibility in the picker, with temporary access through reveal or search even without storage", async () => {
+    setLanguage("en");
+    const { host, restore } = installTestDom(), root = createRoot(host as unknown as Element);
+    const old = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+    const picks: string[] = [];
+    const open = () => invoke(findByAttribute(host, "aria-label", "Subscription")!, "onClick");
+    const option = (id: string) => findByAttribute(host, "data-value", id);
+    try {
+      await act(async () => root.render(<Panel select={id => picks.push(id)} />));
+      await open();
+      expect(option("old")).toBeNull();
+      await invoke(findByAttribute(host, "class", "ui-check ui-picker-reveal")!.children[0]!, "onChange");
+      await invoke(option("old")!, "onClick");
+      await open();
+      expect(option("old")).toBeNull();
+      await invoke(findByAttribute(host, "aria-label", "Filter the list")!, "onChange", { target: { value: "past" } });
+      expect(option("main")).toBeNull();
+      await invoke(option("past")!, "onClick");
+      expect(picks).toEqual(["old", "past"]);
+      await invoke(findByAttribute(host, "data-rail-settings", "true")!, "onClick");
+      await invoke(findByAttribute(host, "data-visibility", "card:old")!, "onChange");
+      await invoke(findByAttribute(host, "aria-label", "Close subscription settings")!, "onClick");
+      await open();
+      expect(option("old")).not.toBeNull();
+      expect(option("past")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      if (old) Object.defineProperty(globalThis, "localStorage", old);
+      else Reflect.deleteProperty(globalThis, "localStorage");
       restore();
     }
   });

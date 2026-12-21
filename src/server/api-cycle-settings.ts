@@ -4,6 +4,7 @@ import { readPreparedProbeCadences, ProbeAccountIndexUnavailable } from "./curre
 import { railWindowHours } from "./claude-declared-windows";
 import { windowFromReset } from "../providers/core/limit";
 import type { AppContext } from "./app-context-types";
+import { providerOfSubscription } from "./report-subscriptions";
 import { preparingDataResponse } from "./preparing-response";
 
 const CYCLE_KIND_LABELS: Record<string, string> = {
@@ -118,7 +119,7 @@ function cycleSettingRows(ctx: AppContext, nowMs = Date.now()): CycleSettingRow[
   for (const row of ctx.cycles.windows || []) push("?", row.subscription, row.kind);
   const vendorOf = (provider: string, subject: string): string => {
     if (provider !== "?") return provider;
-    return ctx.accounts.subscriptions?.find((s) => s.id.toLowerCase() === subject.toLowerCase())?.vendor ?? "?";
+    return providerOfSubscription(ctx, subject) ?? "?";
   };
   const out: CycleSettingRow[] = [];
   for (const target of targets) {

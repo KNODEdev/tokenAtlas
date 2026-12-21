@@ -1,7 +1,9 @@
 import { queryRows } from "./data-groups";
-import { readLedgerTotals, requireUsageLedgerSums } from "./ledger-sums";
+import { codexSumsPresent, requireUsageLedgerSums } from "./ledger-sums";
+import { readCodexLedgerOwnedDaySums } from "../db/codex-ledger-adapters";
 import type { AppContext } from "./app-context-types";
 import { normPath, planLabel, accountResolverOf } from "./account-scope";
+import { detectedSubscriptions } from "./report-subscriptions";
 import { normEraVendor, declaredVendorAccount } from "./eras";
 import { claudeAccountId } from "./claude-limit";
 import { codexAccountSelector } from "./codex-source-account";
@@ -21,12 +23,11 @@ interface AccountSourceStats {
 
 function accountSourceStats(ctx: AppContext): {
   ratelimit: Map<string, AccountSourceStats>;
-  events: Map<string, AccountSourceStats>;
+  codexEvents: Map<string, AccountSourceStats>;
 } {
   const ratelimit = new Map<string, AccountSourceStats>();
-  const events = new Map<string, AccountSourceStats>();
-  const get = (map: Map<string, AccountSourceStats>, home: string): AccountSourceStats => {
-    const key = normPath(home);
+  const codexEvents = new Map<string, AccountSourceStats>();
+  const get = (map: Map<string, AccountSourceStats>, key: string): AccountSourceStats => {
     const current = map.get(key);
     if (current) return current;
     const created = { rows: 0, firstTs: null, lastTs: null, windows: new Set<number>(), limitIds: new Set<string>() };
@@ -45,7 +46,7 @@ function accountSourceStats(ctx: AppContext): {
       last_ts: string | null;
     }>;
     for (const row of rows) {
-      const stat = get(ratelimit, row.home);
+      const stat = get(ratelimit, normPath(row.home));
       stat.rows += row.rows;
       if (row.window_minutes != null) stat.windows.add(row.window_minutes);
       if (row.limit_id != null) stat.limitIds.add(row.limit_id);
@@ -54,41 +55,36 @@ function accountSourceStats(ctx: AppContext): {
     }
   } catch {
   }
-  {
-    // Recorded calls per Codex home, from the ledger (a ledger still preparing makes the view wait).
-    const rows = new Map<string, { home: string; rows: number; first_ts: string | null; last_ts: string | null }>();
-    for (const sum of readLedgerTotals(ctx.sqlite, ["codex"], "home")) {
-      const home = sum.key ?? "", row = rows.get(home) ?? { home, rows: 0, first_ts: null, last_ts: null };
-      row.rows += sum.calls;
-      if (!row.first_ts || sum.first_ts < row.first_ts) row.first_ts = sum.first_ts;
-      if (!row.last_ts || sum.last_ts > row.last_ts) row.last_ts = sum.last_ts;
-      rows.set(home, row);
-    }
-    for (const row of rows.values()) {
-      const stat = get(events, row.home);
-      stat.rows += row.rows;
-      stat.firstTs = row.first_ts;
-      stat.lastTs = row.last_ts;
+  // A single profile can change owners, even within a day. Use the same dated sums as account history.
+  if (codexSumsPresent(ctx.sqlite)) {
+    for (const row of readCodexLedgerOwnedDaySums(ctx.sqlite, { dependencyBases: [] }, accountResolverOf(ctx))) {
+      if (!row.account) continue;
+      const stat = get(codexEvents, row.account.toLowerCase());
+      stat.rows += Number(row.calls);
+      if (!stat.firstTs || row.first_ts < stat.firstTs) stat.firstTs = row.first_ts;
+      if (!stat.lastTs || row.last_ts > stat.lastTs) stat.lastTs = row.last_ts;
     }
   }
-  return { ratelimit, events };
+  return { ratelimit, codexEvents };
 }
 
 export function handleAccounts(ctx: AppContext): Response {
   const sourceStats = accountSourceStats(ctx);
   const probeColumns = probeWindowColumns(ctx.sqlite);
-  const out: AccountEntry[] = (ctx.accounts.subscriptions || [])
+  // Profiles below already supply their own rows. Keep historical logins visible after the profile is gone.
+  const profiled = new Set([...(ctx.codexDiscovery?.accounts ?? []), ...(ctx.vendorDiscovery?.accounts ?? [])]
+    .filter(account => account.profiles.length).map(account => account.id.toLowerCase()));
+  const historical = detectedSubscriptions(ctx).filter(sub => !profiled.has(sub.id.toLowerCase()));
+  const out: AccountEntry[] = [...(ctx.accounts.subscriptions || []), ...historical]
     .filter((sub) => normEraVendor(sub.vendor) !== "claude" || claudeAccountId(sub.id) !== null)
     .map((sub): AccountEntry => {
     const declared = ctx.subIdToHomes.get(sub.id.toLowerCase()) || [];
     const homes = declared.map(normPath);
     const source = ctx.accounts.sources.find(row => declared.some(home => normPath(home) === normPath(row.home)));
     let ratelimitRows = 0;
-    let eventRows = 0;
+    const event = ["codex", "openai"].includes(normEraVendor(sub.vendor)) ? sourceStats.codexEvents.get(sub.id.toLowerCase()) : undefined;
     let windows: number[] = [];
     let limitIds: string[] = [];
-    let firstTs: string | null = null;
-    let lastTs: string | null = null;
     const windowSet = new Set<number>();
     const limitIdSet = new Set<string>();
     for (const home of homes) {
@@ -97,12 +93,6 @@ export function handleAccounts(ctx: AppContext): Response {
         ratelimitRows += rate.rows;
         for (const window of rate.windows) windowSet.add(window);
         for (const limitId of rate.limitIds) limitIdSet.add(limitId);
-      }
-      const event = sourceStats.events.get(home);
-      if (event) {
-        eventRows += event.rows;
-        if (event.firstTs && (!firstTs || event.firstTs < firstTs)) firstTs = event.firstTs;
-        if (event.lastTs && (!lastTs || event.lastTs > lastTs)) lastTs = event.lastTs;
       }
     }
     windows = [...windowSet].sort((a, b) => b - a);
@@ -123,13 +113,13 @@ export function handleAccounts(ctx: AppContext): Response {
       declared_account: sub.account?.trim() || null,
       homes,
       ratelimit_rows: ratelimitRows,
-      event_rows: eventRows,
+      event_rows: event?.rows ?? 0,
       windows,
       limit_ids: limitIds,
-      first_event_ts: firstTs,
-      last_event_ts: lastTs,
+      first_event_ts: event?.firstTs ?? null,
+      last_event_ts: event?.lastTs ?? null,
       has_gauge: ratelimitRows > 0 || hasProviderGauge,
-      has_events: eventRows > 0,
+      has_events: !!event?.rows,
     };
   });
   if (ctx.sqlite && (ctx.sqlite.query("PRAGMA table_info(events)").all() as Array<{ name: string }>).some(c => c.name === "billing_mode")) {
@@ -181,6 +171,7 @@ export function handleAccounts(ctx: AppContext): Response {
   for (const account of ctx.codexDiscovery?.accounts ?? []) {
     const state = selectCodexPlanState(codexState, account.id, 10080).live;
     const history = out.find(row => row.id === account.id);
+    const event = sourceStats.codexEvents.get(account.id.toLowerCase());
     for (const profile of account.profiles) {
       for (let i = out.length - 1; i >= 0; i--) {
         const declared = out[i]!;
@@ -188,10 +179,10 @@ export function handleAccounts(ctx: AppContext): Response {
       }
       out.push({ id: account.id, label: account.email ?? account.id, vendor: "codex", plan: state?.plan_type ?? null,
         login: profile.login, machine: profile.machine, note: "Automatically observed ChatGPT login; historical assignments are unchanged.",
-        declared_account: account.email, homes: [profile.home], ratelimit_rows: history?.ratelimit_rows ?? 0, event_rows: history?.event_rows ?? 0,
+        declared_account: account.email, homes: [profile.home], ratelimit_rows: history?.ratelimit_rows ?? 0, event_rows: event?.rows ?? 0,
         windows: state?.window_minutes ? [state.window_minutes] : [], limit_ids: state ? [state.limit_id] : [],
-        first_event_ts: history?.first_event_ts ?? null, last_event_ts: history?.last_event_ts ?? null,
-        has_gauge: state != null || history?.has_gauge === true, has_events: history?.has_events ?? false });
+        first_event_ts: event?.firstTs ?? null, last_event_ts: event?.lastTs ?? null,
+        has_gauge: state != null || history?.has_gauge === true, has_events: !!event?.rows });
     }
   }
   return Response.json({

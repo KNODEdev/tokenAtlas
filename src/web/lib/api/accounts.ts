@@ -313,6 +313,8 @@ export interface RosterProbe {
   fresh_minutes: number;
   reading: ProbeReading | null;
   machines: ProbeMachineStatus[];
+  /** Signed-in profiles of this account that no source declares: probed, but their readings have no owner. */
+  undeclared?: Array<{ machine: string; home: string }>;
 }
 export interface GrokModelRow {
   model: string;

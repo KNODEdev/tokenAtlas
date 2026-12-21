@@ -1,4 +1,5 @@
 import { ContextReportScreen } from "./lib/use-context-companion";
+import { LimitShareProvider } from "./components/LimitShare";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import "./screen-styles";
 import {
@@ -57,6 +58,7 @@ import { EmptyState, ErrorState, Field, GhostButton, Picker, Selector, Tabs, typ
 import { AccountPeriodDrawer } from "./components/AccountPeriodDrawer";
 import { AccountPeriodsSettings } from "./components/AccountPeriodsSettings";
 import { SubscriptionCards, SubscriptionRail } from "./components/SubscriptionCards";
+import { useSubscriptionVisibility } from "./lib/subscription-visibility";
 import { WindowInsightCard } from "./components/WindowInsightCard";
 import { Overview } from "./screens/Overview";
 import { Usage } from "./screens/deferred";
@@ -187,7 +189,7 @@ export function App() {
   const [periodsOpen, setPeriodsOpen] = useState(false);
   const periodsOpener = useRef<HTMLElement | null>(null);
   const [project, setProject] = useState("");
-  const [windowMinutes, setWindowMinutes] = useState("10080");
+  const [windowSelections, setWindowSelections] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [unit, setUnit] = useState<Unit>("percent");
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [selectedRailKey, setSelectedRailKey] = useState<string | null>(null);
@@ -205,7 +207,7 @@ export function App() {
     () => [
       { value: "10080", label: t("Weekly window", "Okno tygodniowe") },
       { value: "300", label: t("5h window", "Okno 5 h") },
-      { value: "43200", label: t("Monthly window", "Okno miesięczne") },
+      { value: "43200", label: t("30-day window", "Okno 30-dniowe") },
     ],
     [language, t],
   );
@@ -213,6 +215,7 @@ export function App() {
   const [tourReplay, setTourReplay] = useState(0);
   const viewportRailMode = useRailMode();
   const [railPreference, setRailPreference] = useRailPreference();
+  const visibility = useSubscriptionVisibility();
   const railMode = resolveRailMode(viewportRailMode, railPreference);
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -240,7 +243,8 @@ export function App() {
   const projectsState = useAsync(() => api.projects(), []);
   const setupState = useAsync(() => api.setupStatus(), []);
   const needsSetup = setupState.data != null && (!setupState.data.configured || setupState.data.locations_confirmed === false);
-  const rosterState = useAsync(() => api.roster({ window: Number(windowMinutes) }), [windowMinutes], true);
+  const rosterWindowMinutes = windowSelections.get(ALL_ACCOUNT) ?? 10080;
+  const rosterState = useAsync(() => api.roster({ window: rosterWindowMinutes }), [rosterWindowMinutes], true);
   const contextPreview = useContextPreview();
   const rosterCards = useMemo(() => {
     if (!rosterState.data) return [];
@@ -262,7 +266,12 @@ export function App() {
   useUrlState(screen, account, applyUrl);
   const isAll = account === ALL_ACCOUNT;
   const activeRosterAccount = rosterState.data?.accounts.find((entry) => entry.id === account) ?? null;
-  const accountWindowMinutes = activeRosterAccount?.live?.window_minutes ?? Number(windowMinutes);
+  const headline = activeRosterAccount?.live;
+  const headlineWindowMinutes = headline?.window_minutes ?? rosterWindowMinutes;
+  const accountWindowMinutes = windowSelections.get(account) ?? headlineWindowMinutes;
+  const selectWindowMinutes = (value: string) => {
+    setWindowSelections(previous => new Map(previous).set(account, Number(value)));
+  };
   // A prepared Codex history does not depend on the cross-provider roster.
   const indexedCodexAccount = accountsList.some(entry => entry.id === account && entry.has_gauge
     && (!entry.vendor || entry.vendor === "codex" || entry.vendor === "openai")
@@ -371,10 +380,9 @@ export function App() {
   const triggerSync = useCallback((mode: "incremental" | "full" = "incremental", vendor?: VendorId) => {
     api.syncStart(mode, vendor).then(observeSync).catch(() => {});
   }, [observeSync]);
-  const live = useMemo(() => {
-    const row = rosterState.data?.accounts.find((a) => a.id === account)?.live ?? null;
-    return row;
-  }, [rosterState.data, account]);
+  const live = headline?.window_minutes === accountWindowMinutes ? headline
+    : activeRosterAccount?.live_other?.find(row => row.limit_id === "codex" &&
+        row.window_minutes === accountWindowMinutes && (!headline || row.ts >= headline.ts));
   const scopedSeries = useMemo(() => seriesState.data?.account === account
     && seriesState.data.window_minutes === accountWindowMinutes ? seriesWithContextPreview(seriesState.data, contextPreview) : null,
     [seriesState.data, account, accountWindowMinutes, contextPreview]);
@@ -687,6 +695,7 @@ export function App() {
   if (needsSetup) return <FirstRun onDone={() => setupState.reload()} />;
   return (
     <ContextReportScreen.Provider value={screen}>
+    <LimitShareProvider cards={rosterCards}>
     <div className="shell">
       {!isMobile && rail}
       <div className="shell-column">
@@ -710,7 +719,7 @@ export function App() {
       <div style={{ display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}>
         {showRail &&
           (rosterCards.length > 0 ? (
-            <SubscriptionRail cards={rosterCards} selected={account} onSelect={setAccount} headerHeight={shellHeaderHeight} width={subsWidth} compact={compactRail}
+            <SubscriptionRail cards={rosterCards} visibility={visibility} selected={account} onSelect={setAccount} headerHeight={shellHeaderHeight} width={subsWidth} compact={compactRail}
               onEditPeriod={id => openDataSettings({ area: "periods", account: id })}
               onToggleCompact={viewportRailMode === "full" ? () => setRailPreference(compactRail ? "full" : "compact") : undefined} />
           ) : (
@@ -720,9 +729,10 @@ export function App() {
         {showWindowRail && model && (
           <WindowRail
             windows={railWindows}
-            pointBasis={rosterCards.find(c => c.id === account)?.pointBasis ?? null}
+            pointBasis={accountWindowMinutes === headlineWindowMinutes
+              ? rosterCards.find(c => c.id === account)?.pointBasis ?? null : undefined}
             activeKey={railActiveKey}
-            cycleDetails={!seriesless ? { cycles: model.cycles, points: model.series.points } : undefined}
+            cycleDetails={!seriesless ? { windowMinutes: model.series.window_minutes, cycles: model.cycles, points: model.series.points } : undefined}
             medianPercent={model.median.peakPercent}
             medianTokens={model.median.tokens}
             onSelect={selectRailWindow}
@@ -760,13 +770,16 @@ export function App() {
                   ? rosterCards.map((c): PickerOption => (c.id === ALL_ACCOUNT
                       ? { value: c.id, title: t("All subscriptions", "Wszystkie subskrypcje") }
                       : { value: c.id, title: subscriptionName(c), group: vendorGroupName(c.group), groupColor: providerColor(c.vendor),
-                          tag: planText(subscriptionPlan(c.vendor, c.plan) ?? c.plan), muted: !c.active }))
+                          tag: planText(subscriptionPlan(c.vendor, c.plan) ?? c.plan), muted: !c.active,
+                          concealed: !visibility.visible("card:" + c.id, c.group, c.active) }))
                     .concat([...new Map(accounts.filter(a => a.has_events && !rosterCards.some(c => c.id === a.id)).map(a => [a.id, a])).values()].map(a => ({
                       value: a.id, title: a.declared_account || a.label || a.id, group: vendorGroupName(a.vendor ?? ""), groupColor: providerColor(a.vendor),
+                      concealed: !visibility.visible("card:" + a.id, a.vendor ?? "", true),
                       tag: a.plan === "self_serve_business_usage_based" ? "Business credits" : null,
                     })))
                   : [...new Map(accounts.map(a => [a.id, a])).values()].map((a) => ({
                       value: a.id, title: a.declared_account || a.label || a.id, group: vendorGroupName(a.vendor ?? ""), groupColor: providerColor(a.vendor),
+                      concealed: !visibility.visible("card:" + a.id, a.vendor ?? "", true),
                       tag: a.has_gauge ? subscriptionPlan(a.vendor ?? "", a.plan) : `${a.plan ? `${subscriptionPlan(a.vendor ?? "", a.plan)} · ` : ""}${t("no gauge", "brak licznika")}`,
                     }))
               }
@@ -809,7 +822,7 @@ export function App() {
             {/* Capacity keeps its own counter and unit switch (UI audit decision 5, approved 2026-09-26); there the
                 header's copies are hidden, not disabled, so the screen shows each control once (user, 2026-10-21). */}
             {screen !== "capacity" && <>
-            <Selector value={String(accountWindowMinutes)} onChange={setWindowMinutes} options={windowOptions}
+            <Selector ariaLabel={t("Counter", "Licznik")} value={String(accountWindowMinutes)} onChange={selectWindowMinutes} options={windowOptions}
               disabled={windowUnused} title={windowUnusedTitle} />
             <Field label={t("unit", "jednostka")} title={windowUnusedTitle}>
               <Tabs value={unit} onChange={(v) => setUnit(v as Unit)}
@@ -859,7 +872,7 @@ export function App() {
           {accountsState.data && (!accountReady || awaitingCapabilities) && rosterState.error && <ErrorState message={browserSafeDiagnostic(rosterState.error)} onRetry={rosterState.reload} />}
           <PageTabs screen={screen} open={openView} top={shellHeaderHeight + screenHeadHeight} onHeight={setPageTabsHeight} />
           <ContextBar parts={scopeParts} help={scopeHelp} actions={compareWindows} />
-          <LoadingScope.Provider value={`${account}:${windowMinutes}:${screen}:${project}`}>
+          <LoadingScope.Provider value={`${account}:${accountWindowMinutes}:${screen}:${project}`}>
           <AnalysisActivity unavailable={rebuild.unavailable}
             preparing={!seriesState.error && !accountsState.error && !rosterState.error && (!screenProps || awaitingCapabilities)}
             preparingLabel={!accountsState.data ? t("Loading the account list", "Wczytywanie listy kont")
@@ -874,7 +887,7 @@ export function App() {
             />
           )}
           {screenProps && screen === "overview" && isAll && (
-            <Portfolio cards={activeRosterCards} onSelect={setAccount} windowMinutes={Number(windowMinutes)} />
+            <Portfolio cards={activeRosterCards} onSelect={setAccount} windowMinutes={accountWindowMinutes} />
           )}
           {screenProps && screen === "overview" && !isAll && !overviewWindowStatus && railWindows.length > 0 && (
             <WindowInsightCard
@@ -910,7 +923,7 @@ export function App() {
           {screenProps && screen === "activity" && <UsageActivity />}
           {/* List for all subscriptions: every current window on one time axis (approved 2026-10-21). */}
           {screenProps && limitsForAll && screen === "history" && (
-            <LimitWindowLanes cards={activeRosterCards} windowMinutes={Number(windowMinutes)} counterName={counterName} onSelect={setAccount} />
+            <LimitWindowLanes cards={activeRosterCards} windowMinutes={accountWindowMinutes} counterName={counterName} onSelect={setAccount} />
           )}
           {screenProps && limitsForAll && screen !== "history" && (
             <EmptyState title={t("Limit windows belong to one subscription and counter.", "Okna limitu należą do jednej subskrypcji i licznika.")}
@@ -994,6 +1007,7 @@ export function App() {
       {drawer && <CycleDrawer cycle={drawer} model={model!} onClose={() => setDrawerCycle(null)} onOpen={selectCycle}
         onEvents={screen === "history" ? () => { setDrawerCycle(null); openEvents(cycleEventsTarget(account, drawer)); } : undefined} />}
     </div>
+    </LimitShareProvider>
     </ContextReportScreen.Provider>
   );
 }

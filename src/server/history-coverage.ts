@@ -8,6 +8,7 @@ import { capacityRegimesFor, catalogPlanPrice, type PlansConfig } from "./plans"
 import { periodInstant, planPeriodIndex, type PeriodIndex } from "./account-periods";
 import { loadPeriods, PLAN_PERIODS } from "../db/period-store";
 import { NO_PLAN } from "../shared/period-end";
+import { detectedSubscriptions, providerOfSubscription } from "./report-subscriptions";
 import { subscriptionDailyUsage, subscriptionUsageUnavailableResponse, SubscriptionUsageUnavailable,
   type SubscriptionUsageContext } from "./subscription-usage";
 
@@ -209,7 +210,7 @@ export function buildHistoryCoverage(
   try { planIndex = planPeriodIndex(loadPeriods(ctx.sqlite, PLAN_PERIODS)); }
   catch (error) { console.warn("[history-coverage] plan periods unreadable:", error instanceof Error ? error.message : error); }
   const declarations = new Map<string, SubscriptionDeclaration>();
-  for (const subscription of ctx.accounts.subscriptions ?? []) {
+  for (const subscription of [...(ctx.accounts.subscriptions ?? []), ...detectedSubscriptions(ctx)]) {
     const key = subscription.id.trim().toLowerCase();
     if (!declarations.has(key) || (!declarations.get(key)?.vendor && subscription.vendor)) declarations.set(key, subscription);
   }
@@ -307,9 +308,7 @@ export function buildHistoryCoverage(
 
 export function handleHistoryCoverage(ctx: HistoryCoverageContext, url: URL): Response {
   const requested = url.searchParams.get("subscription")?.trim() ?? null;
-  if (requested && !(ctx.accounts.subscriptions ?? []).some(
-    (subscription) => subscription.id.trim().toLowerCase() === requested.toLowerCase(),
-  )) {
+  if (requested && !providerOfSubscription(ctx, requested)) {
     return Response.json({ error: `subscription '${requested}' not found` }, { status: 404 });
   }
   try {

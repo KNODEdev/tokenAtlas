@@ -4,6 +4,7 @@ import type { CapacityRegime, PlansConfig } from "./plans";
 import type { PeriodIndex, DatedPeriod } from "./account-periods";
 import { catalogPlanPrice, capacityRegimesFor, plansPath, savePlans, capacityRegimeFingerprint, replaceCapacityRegimes, validatePlans, resolveCapacityRegime } from "./plans";
 import type { AppContext, SubscriptionAccount } from "./app-context-types";
+import { reportSubscriptions } from "./report-subscriptions";
 import { planPeriodIndex } from "./account-periods";
 import { loadPeriods, PLAN_PERIODS } from "../db/period-store";
 import { isValidDateString } from "./api-request-params";
@@ -58,7 +59,7 @@ function planOnDay(ctx: AppContext, index: PeriodIndex | null, vendor: string, s
 function planSettingRows(ctx: AppContext, asOf = new Date().toISOString().slice(0, 10)): PlanSettingRow[] {
   const ids = new Map<string, string>();
   const accounts = new Map<string, SubscriptionAccount>();
-  for (const account of ctx.accounts.subscriptions || []) {
+  for (const account of reportSubscriptions(ctx)) {
     const id = account.id.trim();
     if (!id) continue;
     const key = id.toLowerCase();

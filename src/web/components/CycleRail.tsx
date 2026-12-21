@@ -516,7 +516,7 @@ export function WindowRail({
   windows: RailWindow[];
   pointBasis?: CurrentPointBasis | null;
   activeKey: string | null;
-  cycleDetails?: { cycles: CycleView[]; points: ApiPoint[] };
+  cycleDetails?: { windowMinutes: number; cycles: CycleView[]; points: ApiPoint[] };
   medianPercent: number | null;
   medianTokens: number | null;
   onSelect: (window: RailWindow) => void;
@@ -527,6 +527,12 @@ export function WindowRail({
   const { t } = useI18n();
   const cycleRows = useRows(cycleDetails?.cycles ?? [], cycleDetails?.points ?? []);
   const legacyCycles = windows.every((window) => window.source === "cycle") && cycleDetails != null;
+  const cycleCaptions: Record<number, string> = {
+    300: t("5-hour windows", "Okna 5-godzinne"),
+    10080: t("Weekly windows", "Okna tygodniowe"),
+    43200: t("30-day windows", "Okna 30-dniowe"),
+  };
+  const cycleCaption = legacyCycles ? cycleCaptions[cycleDetails.windowMinutes] : undefined;
   const [hover, setHover] = useState<{ row: Row; top: number; right: number } | null>(null);
   const byIndex = new Map(windows.map((window) => [Number(window.key), window]));
   const lengths = useMemo(() => {
@@ -546,7 +552,7 @@ export function WindowRail({
   return (
     <aside className="window-rail" style={{ width, flexBasis: width, top: headerHeight, height: `calc(100vh - ${headerHeight}px)` }}>
       <div className={`rail-head${lengths.length > 1 ? " has-lens" : ""}`}>
-        <div className="rail-caption">{legacyCycles ? t("Weekly windows", "Okna tygodniowe") : t("Limit windows", "Okna limitu")}</div>
+        <div className="rail-caption">{cycleCaption ?? t("Limit windows", "Okna limitu")}</div>
         <div className="rail-sub">
           {visible.length} {t("windows", "okien")} · {t("click to switch", "klik przełącza")}
         </div>

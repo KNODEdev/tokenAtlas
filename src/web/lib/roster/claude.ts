@@ -31,6 +31,8 @@ export function claudeCard(a: RosterAccount, color: string, nowMs: number): Card
       session && sessionPercent != null
         ? {
             label: windowLabel(5 * 60),
+            minutes: 5 * 60,
+            resetIso: session.reset_at,
             usedPercent: sessionPercent,
             elapsedPercent: session.elapsed_percent,
             remainingHours: session.remaining_hours,

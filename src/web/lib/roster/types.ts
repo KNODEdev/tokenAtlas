@@ -7,6 +7,8 @@ import type { ProbeCopy } from "../probe";
 
 export interface RosterSecondWindow {
   label: string;
+  minutes?: number;
+  resetIso?: string | null;
   usedPercent: number | null;
   elapsedPercent: number | null;
   remainingHours: number | null;

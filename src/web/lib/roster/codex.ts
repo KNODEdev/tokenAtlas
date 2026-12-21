@@ -17,6 +17,8 @@ function codexSecondWindow(a: RosterAccount): RosterSecondWindow | null {
   const nums = liveNumbers(other);
   return {
     label: windowLabel(other.window_minutes),
+    minutes: other.window_minutes,
+    resetIso: nums.resetIso,
     usedPercent: nums.used,
     elapsedPercent: nums.elapsed,
     remainingHours: nums.remainingHours,

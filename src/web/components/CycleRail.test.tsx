@@ -61,7 +61,7 @@ describe("WindowRail historical duration", () => {
       <WindowRail
         windows={windows}
         activeKey={windows[0]!.key}
-        cycleDetails={{ cycles: [cycle], points: [] }}
+        cycleDetails={{ windowMinutes: 10080, cycles: [cycle], points: [] }}
         medianPercent={null}
         medianTokens={null}
         onSelect={() => {}}
@@ -80,7 +80,7 @@ describe("WindowRail historical duration", () => {
         tokens: { in: 20_000_000, cached_in: 18_000_000, cache_write: 0, out: 186_580, reasoning: 0, total: 20_186_580 } } }, [], 57);
     const windows = railWindowsFromCycles([spent], []);
     const html = renderToStaticMarkup(
-      <WindowRail windows={windows} activeKey={windows[0]!.key} cycleDetails={{ cycles: [spent], points: [] }}
+      <WindowRail windows={windows} activeKey={windows[0]!.key} cycleDetails={{ windowMinutes: 10080, cycles: [spent], points: [] }}
         medianPercent={null} medianTokens={null} onSelect={() => {}} />,
     );
     expect(html).toMatch(/class="rail-row-reserve"[^>]*>\+7(\.0)?%/);
@@ -227,7 +227,7 @@ describe("WindowRail credits", () => {
     first: "2026-10-01T08:00:00.000Z", last: "2026-10-02T20:00:00.000Z", hours: [] };
   const render = (cycles: ReturnType<typeof buildCycleView>[]) => {
     const windows = railWindowsFromCycles(cycles, []);
-    return renderToStaticMarkup(<WindowRail windows={windows} activeKey={windows[0]!.key} cycleDetails={{ cycles, points: [] }}
+    return renderToStaticMarkup(<WindowRail windows={windows} activeKey={windows[0]!.key} cycleDetails={{ windowMinutes: 10080, cycles, points: [] }}
       medianPercent={null} medianTokens={null} onSelect={() => {}} />);
   };
 

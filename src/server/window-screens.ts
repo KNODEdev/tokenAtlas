@@ -11,7 +11,8 @@ import { codexHomeSource } from "./event-source";
 import { projectRulesStamp } from "../projects/rules-now";
 import { ProbeAccountIndexUnavailable } from "./current/probe-account-unavailable";
 import { currentCodexWindowMinutes, handleCodexAccounting } from "./codex-accounting";
-import { ledgerProviderOf, subscriptionAccountingAdapter } from "./subscription-accounting-adapters";
+import { subscriptionAccountingAdapter } from "./subscription-accounting-adapters";
+import { providerOfSubscription, reportSubscriptions, usageProviderOf } from "./report-subscriptions";
 import { ANSWER_SCOPE_ALL, type AnswerScope } from "../db/window-answers";
 import { buildModel, type AtlasModel, type CycleView } from "../web/lib/cycle";
 import { cyclePlanLabel, observationOf, trafficRangeOf } from "../web/lib/codex-window-stats";
@@ -94,13 +95,6 @@ function daysScope(url: URL, provider: string, ctx?: AppContext): StoredScope | 
   return { provider, account: accountOf(url), fromMs: Date.parse(since) - (days + 1) * DAY_MS, untilMs: Date.parse(until) + (days + 2) * DAY_MS,
     family: familyOf(url, ["until"]) };
 }
-/** The register provider of a declared subscription: Codex or a shared-ledger provider. */
-function providerOfSubscription(ctx: AppContext, account: string): string | null {
-  const vendor = ctx.accounts.subscriptions.find(subscription => subscription.id.toLowerCase() === account)?.vendor;
-  if (vendor === undefined) return null;
-  const name = (vendor || "codex").toLowerCase();
-  return ["codex", "openai"].includes(name) ? "codex" : ledgerProviderOf(name)?.id ?? null;
-}
 /** A whole-history screen of one subscription. */
 function subscriptionScope(url: URL, provider: string | null): StoredScope | null {
   const account = accountOf(url);
@@ -114,9 +108,9 @@ function request(path: string, params: Record<string, string | number | undefine
   for (const [name, value] of Object.entries(params)) if (value !== undefined && value !== "") url.searchParams.set(name, String(value));
   return url;
 }
-/** Declared subscriptions with the register provider their screens read. */
-const subscriptionsOf = (ctx: AppContext) => (ctx.accounts.subscriptions ?? []).flatMap(subscription => {
-  const provider = providerOfSubscription(ctx, subscription.id.toLowerCase());
+/** Subscriptions with the register provider their screens read. */
+const subscriptionsOf = (ctx: AppContext) => reportSubscriptions(ctx).flatMap(subscription => {
+  const provider = usageProviderOf(subscription.vendor);
   return provider ? [{ id: subscription.id, provider }] : [];
 });
 /** The window lengths of the window selector with a cycle series (Codex). */
@@ -176,7 +170,7 @@ export const WINDOW_SCREENS: Readonly<Record<string, WindowScreen>> = {
     clock: false,
     produce: handleWindowProjects,
     configuration(ctx, url) {
-      const account = accountOf(url), provider = windowProjectsProvider(ctx, account), homes = [...ctx.subIdToHomes.get(account) ?? []].sort();
+      const account = accountOf(url), provider = providerOfSubscription(ctx, account), homes = [...ctx.subIdToHomes.get(account) ?? []].sort();
       const rates = provider === "codex" ? [ctx.rateCards.codex_ledger_policy, ctx.rateCards.codex_accounting]
         : provider ? ctx.rateCards.vendors[subscriptionAccountingAdapter(provider).rateVendor] : null;
       return analysisHash(["window-projects-v2", projectRulesStamp(ctx.sqlite), rates, homes,

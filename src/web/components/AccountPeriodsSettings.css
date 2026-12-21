@@ -206,5 +206,6 @@
 .ui-fact-value .account-periods-expand { font-size: var(--fs-3); }
 .account-history-lists { display: grid; gap: var(--s-4); }
 .account-settings-tools { display: flex; justify-content: flex-end; }
+.account-share-settings { margin-top: var(--s-5); font-size: var(--fs-4); }
 .account-settings-as-of input { width: 138px; padding: 0 var(--s-2); border: 0; background: transparent; color: var(--text); font-size: var(--fs-5); outline: none; }
 .account-history-fold > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-4); font-weight: var(--fw-semibold); }

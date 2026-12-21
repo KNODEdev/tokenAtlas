@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { LimitShareSettings } from "./LimitShare";
 import type { AccountPeriodsView, PeriodSource, PlanPeriodRow } from "../../shared/account-periods";
 import type { PlanPriceCoverageSubject, PlanPriceGap } from "../../shared/plan-price-coverage";
 import { useI18n } from "../lib/i18n";
@@ -344,6 +345,8 @@ export function AccountPeriodGroups({ accounts, timelines, plans, providers, pro
             {t("show in the table →", "pokaż w tabeli →")}</button>}
         </>, note(breaks.map((gap) => `${day(gap.from)}–${day(gap.until)}`).join(" · ")), "warn")}
       </Facts>
+      {withSections && <LimitShareSettings account={railAccount(group)}
+        accounts={groups.filter(g => g.provider === group.provider).map(g => ({ ...railAccount(g), label: `${g.label} · ${planLabel(g)}` }))} />}
       <AccountHistoryTimeline key={group.key} plans={group.plans} timelines={group.timelines}
         provider={group.provider} account={group.account} aliases={group.aliases}
         onPlanPeriod={onPlanPeriod} onSourcePeriod={onSourcePeriod} editing={editing} {...(onRemovePlan ? { onRemovePlan } : {})}

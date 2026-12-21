@@ -28,11 +28,25 @@ import { readWindowIntervals } from "./window-usage-read";
 
 export const emptyWindowUsageStats = (): WindowUsageProducerStats => ({ windows: 0, events: 0, removed: 0, read: 0, slowestWindowMs: 0, slowestWriteMs: 0 });
 
-/** The windows before `seq` of the same account and counter whose cycles overlap the window's, from the register's rows. */
-function earlierOverlapping(rows: readonly LimitWindowRow[], window: ProbeLimitWindow, seq: number): ProbeLimitWindow[] {
-  const start = Date.parse(window.start), end = Date.parse(window.end);
-  return rows.filter(row => row.seq < seq && Date.parse(row.end_ts) > start && Date.parse(row.start_ts) < end)
-    .sort((a, b) => a.seq - b.seq).map(limitWindowFromRow);
+/** A long earlier cycle may extend beyond several shorter ones. Stop only when the entire prefix ends before this window. */
+function windowRegister(rows: readonly LimitWindowRow[]) {
+  const index = new Map<number, number>();
+  let latestEnd = -Infinity;
+  const times = rows.map((row, i) => {
+    index.set(row.seq, i);
+    const start = Date.parse(row.start_ts), end = Date.parse(row.end_ts);
+    if (Number.isFinite(end)) latestEnd = Math.max(latestEnd, end);
+    return { start, end, latestEnd };
+  });
+  return (seq: number) => {
+    const pos = index.get(seq)!;
+    const { start, end } = times[pos]!;
+    const earlier: ProbeLimitWindow[] = [];
+    for (let i = pos - 1; i >= 0 && times[i]!.latestEnd > start; i--) {
+      if (times[i]!.end > start && times[i]!.start < end) earlier.push(limitWindowFromRow(rows[i]!));
+    }
+    return { window: limitWindowFromRow(rows[pos]!), earlier: earlier.reverse() };
+  };
 }
 
 /** Writes a row inside the caller's transaction; an unchanged row is left alone, so readers' caches stay valid. */
@@ -113,20 +127,26 @@ export function advanceWindowUsage(db: Database, options: WindowUsageProducerOpt
     if (!ledgerSettled(db, provider, options.rateCards)) blocked.add(provider);
   // What screens wait for first: windows still open, then windows without a stored row, then the newest.
   const nowIso = new Date(options.nowMs ?? Date.now()).toISOString();
-  const queue = db.query(`SELECT p.provider,p.account,p.counter,p.window_id,w.seq FROM window_usage_pending p
-    LEFT JOIN limit_windows w ON w.provider=p.provider AND w.account=p.account AND w.counter=p.counter AND w.window_id=p.window_id
+  // The permanent key ends in seq. For a backlog, index the affected registers by window_id only once.
+  const backlog = db.query("SELECT 1 FROM window_usage_pending LIMIT 1 OFFSET 31").get();
+  const queue = db.query(`WITH pending_windows AS ${backlog ? "MATERIALIZED" : "NOT MATERIALIZED"} (
+    SELECT provider,account,counter,window_id,seq,start_ts,end_ts FROM limit_windows
+    ${backlog ? "WHERE (provider,account,counter) IN (SELECT provider,account,counter FROM window_usage_pending)" : ""}
+  )
+    SELECT p.provider,p.account,p.counter,p.window_id,w.seq FROM window_usage_pending p
+    LEFT JOIN pending_windows w ON w.provider=p.provider AND w.account=p.account AND w.counter=p.counter AND w.window_id=p.window_id
     LEFT JOIN window_usage_intervals i ON i.provider=p.provider AND i.account=p.account AND i.counter=p.counter AND i.window_id=p.window_id
     LEFT JOIN window_usage u ON u.provider=p.provider AND u.account=p.account AND u.counter=p.counter AND u.window_id=p.window_id
     ORDER BY COALESCE(w.end_ts,i.end_ts,'') > ? DESC, u.window_id IS NULL DESC, COALESCE(w.start_ts,i.start_ts,'') DESC`).all(nowIso) as
     Array<{ provider: string; account: string; counter: string; window_id: string; seq: number | null }>;
-  const registers = new Map<string, { rows: LimitWindowRow[]; bySeq: Map<number, LimitWindowRow> }>();
+  const registers = new Map<string, ReturnType<typeof windowRegister>>();
   const registerOf = (provider: string, account: string, counter: string) => {
     const name = JSON.stringify([provider, account, counter]);
     let register = registers.get(name);
     if (!register) {
       const rows = db.query("SELECT * FROM limit_windows WHERE provider=? AND account=? AND counter=? ORDER BY seq")
         .all(provider, account, counter) as LimitWindowRow[];
-      registers.set(name, register = { rows, bySeq: new Map(rows.map(row => [row.seq, row])) });
+      registers.set(name, register = windowRegister(rows));
     }
     return register;
   };
@@ -169,8 +189,8 @@ export function advanceWindowUsage(db: Database, options: WindowUsageProducerOpt
         batch.push({ key, start: interval.start, end: interval.end, sums });
       } else {
         const register = registerOf(next.provider, next.account, next.counter);
-        const window = limitWindowFromRow(register.bySeq.get(next.seq!)!);
-        const sums = windowSumsFromLedgers(reader, options.rateCards, next.provider, window, earlierOverlapping(register.rows, window, next.seq!),
+        const { window, earlier } = register(next.seq!);
+        const sums = windowSumsFromLedgers(reader, options.rateCards, next.provider, window, earlier,
           { claude: detail(next.provider, window.account, window.start, window.end, true) }).sums;
         stats.events += sums.cycle.cycle_usage.events + sums.cycle.excluded.reduce((sum, bucket) => sum + bucket.usage.events, 0);
         batch.push({ key, start: window.start, end: window.end, sums });

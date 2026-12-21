@@ -17,6 +17,7 @@ import { WindowEvidenceDetails } from "./WindowEvidenceDetails";
 import type { DataSettingsTarget } from "../lib/data-settings";
 import type { CycleAnalysisScope } from "../lib/capacity-cycle";
 import { CapacityCycleDrawer } from "./CapacityCycleDrawer";
+import { ShareBar, useShareReader } from "./LimitShare";
 import { CapacityReferenceControl, CapacityReferenceDifference, CapacityReferenceLine, useCapacityReference } from "./CapacityReference";
 import { capacityContextParts, capacityWithContext } from "../lib/capacity-context";
 import { TableGridCells, useTableColumns } from "./DataTable";
@@ -113,6 +114,7 @@ export function CapacityCycleList({ windows, basis, creditsAvailable, medians, s
   contextImpact?: boolean;
 }) {
   const { t, locale } = useI18n();
+  const readShare = useShareReader();
   const { openEvents, eventDrawer } = useCapacityEventDrawer();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [chosenMeasures, setChosenMeasures] = useState(() => initialMeasures(measuresKey, creditsAvailable, defaultMeasures));
@@ -269,6 +271,8 @@ export function CapacityCycleList({ windows, basis, creditsAvailable, medians, s
     </TableGridCells></div>
     {newestFirst.map(w => {
       const subject = subjectOf?.(w);
+      const scope = subject?.scope ?? analysisScope;
+      const share = readShare({ account: w.account, provider: scope?.provider, counter: scope?.options.counter, cycle: w });
       const rowCredits = subject?.creditsAvailable ?? creditsAvailable;
       const visibleMetrics: SummaryMetric[] = rowCredits ? [...metrics] : ["api_standard", "tokens"];
       const expanded = expandedId === w.id;
@@ -377,7 +381,11 @@ export function CapacityCycleList({ windows, basis, creditsAvailable, medians, s
         </div>
         <div className="capacity-cell">
           <span className="mono capacity-meter-value"><b>{n(w.end_percent)}%</b> <span className="capacity-muted capacity-meter-pp">{n(w.observed_pp)} {t("pp", "p.p.")}</span></span>
-          <div className="capacity-meter-bar" title={t("Meter {0} → {1}%", `Licznik ${n(w.start_percent)} → ${n(w.end_percent)}%`, [n(w.start_percent), n(w.end_percent)])}><span style={{ left: `${Math.max(0, w.start_percent)}%`, width: `${Math.max(0, Math.min(100, w.end_percent) - w.start_percent)}%` }} /></div>
+          {share && <span className="capacity-meter-pp limit-share-text" title={share.title}>{share.text}</span>}
+          <div className="capacity-meter-bar" title={t("Meter {0} → {1}%", `Licznik ${n(w.start_percent)} → ${n(w.end_percent)}%`, [n(w.start_percent), n(w.end_percent)])}>
+            {share?.split && w.start_percent === 0 ? <ShareBar split={share.split} />
+              : <span style={{ left: `${Math.max(0, w.start_percent)}%`, width: `${Math.max(0, Math.min(100, w.end_percent) - w.start_percent)}%` }} />}
+          </div>
         </div>
         {projectName && <div className="capacity-cell">{projectCell(w)}</div>}
         <div className="capacity-cell capacity-measures">

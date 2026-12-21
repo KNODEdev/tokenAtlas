@@ -1,4 +1,6 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
+import { readRailKeys, useSubscriptionVisibility, type SubscriptionVisibility } from "../lib/subscription-visibility";
+export { INACTIVE_EXPANDED_KEY, RAIL_HIDDEN_KEY } from "../lib/subscription-visibility";
 import type { ProbeReadingState } from "../lib/api";
 import type { ProbeCopy } from "../lib/probe";
 import type { RosterCard } from "../lib/roster";
@@ -14,30 +16,12 @@ import { subscriptionPlan } from "../lib/subscription-plan";
 import { missingRateAmountTitle, missingRateIn, useMissingRates } from "../lib/missing-rate";
 import { creditCardView } from "../lib/credit-pools-view";
 import { PoolFacts } from "./PoolFacts";
+import { cardShareProps, ShareBar, type ShareView, useShareReader } from "./LimitShare";
 function confidenceLabel(confidence: string): string {
   if (confidence === "high") return translate("calibration: high confidence", "kalibracja: wysoka pewność");
   if (confidence === "medium") return translate("calibration: medium confidence", "kalibracja: średnia pewność");
   if (confidence === "low") return translate("calibration: low confidence", "kalibracja: niska pewność");
   return translate("no tokens/% calibration", "brak kalibracji tokens/%");
-}
-export const INACTIVE_EXPANDED_KEY = "tokenatlas.rail.inactive";
-/** Per-vendor expansion of the archive, remembered across reloads; default collapsed. */
-function readExpanded(): Record<string, boolean> {
-  const out: Record<string, boolean> = {};
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(INACTIVE_EXPANDED_KEY) ?? "null");
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      for (const [key, value] of Object.entries(parsed)) if (value === true) out[key] = true;
-    }
-  } catch {
-  }
-  return out;
-}
-function writeExpanded(state: Record<string, boolean>): void {
-  try {
-    localStorage.setItem(INACTIVE_EXPANDED_KEY, JSON.stringify(state));
-  } catch {
-  }
 }
 /** „1 nieaktywna / 2 nieaktywne / 5 nieaktywnych" — the badge word declined, not templated. */
 export function inactiveCountLabel(n: number): string {
@@ -62,13 +46,6 @@ function basisLabel(basis: RosterCard["basis"]): string {
   return translate("declared", "zadeklarowane");
 }
 export const RAIL_ORDER_KEY = "tokenatlas.rail.order";
-export const RAIL_HIDDEN_KEY = "tokenatlas.rail.hidden.v1";
-function readOrder(key = RAIL_ORDER_KEY): string[] {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === "string"))] : [];
-  } catch { return []; }
-}
 function ordered<T>(items: T[], order: string[], key: (item: T) => string): T[] {
   const rank = (item: T) => { const index = order.indexOf(key(item)); return index < 0 ? Infinity : index; };
   return [...items].sort((a, b) => rank(a) - rank(b));
@@ -117,16 +94,7 @@ export function SubscriptionCards({
     </section>
   );
 }
-export function SubscriptionRail({
-  cards,
-  selected,
-  onSelect,
-  onEditPeriod,
-  width = SUBS_RAIL_W,
-  headerHeight = 52,
-  compact = false,
-  onToggleCompact,
-}: {
+interface RailProps {
   cards: RosterCard[];
   selected: string;
   onSelect: (id: string) => void;
@@ -137,18 +105,25 @@ export function SubscriptionRail({
   compact?: boolean;
   /** Switches between the full and the compact rail; absent while the window only fits the compact one. */
   onToggleCompact?: () => void;
-}) {
+}
+
+export function SubscriptionRail(props: RailProps & { visibility?: SubscriptionVisibility }) {
+  return props.visibility ? <Rail {...props} visibility={props.visibility} /> : <StandaloneRail {...props} />;
+}
+
+function StandaloneRail(props: RailProps) {
+  const visibility = useSubscriptionVisibility();
+  return <Rail {...props} visibility={visibility} />;
+}
+
+function Rail({ cards, selected, onSelect, onEditPeriod, width = SUBS_RAIL_W, headerHeight = 52,
+  compact = false, onToggleCompact, visibility }: RailProps & { visibility: SubscriptionVisibility }) {
   const { t } = useI18n();
   const [vendor, setVendor] = useState("all");
   const [editing, setEditing] = useState(false);
-  const [order, setOrder] = useState(readOrder);
-  const [hidden, setHidden] = useState(() => readOrder(RAIL_HIDDEN_KEY));
-  const toggleHidden = (key: string) => {
-    const next = hidden.includes(key) ? hidden.filter(item => item !== key) : [...hidden, key];
-    setHidden(next);
-    try { localStorage.setItem(RAIL_HIDDEN_KEY, JSON.stringify(next)); } catch { /* Storage can be unavailable. */ }
-  };
-  const visibleCards = cards.filter(card => card.vendor === "all" || (!hidden.includes(`group:${card.group}`) && !hidden.includes(`card:${card.id}`)));
+  const [order, setOrder] = useState(() => readRailKeys(RAIL_ORDER_KEY));
+  const visibleCards = cards.filter(card => card.vendor === "all" ||
+    (!visibility.isHidden(`group:${card.group}`) && !visibility.isHidden(`card:${card.id}`)));
   const groups = ordered(groupRoster(cards), order, (g) => `group:${g.key}`);
   const activeVendor = groups.some((g) => g.key === vendor) ? vendor : "all";
   const move = (keys: string[], index: number, delta: number) => {
@@ -193,12 +168,12 @@ export function SubscriptionRail({
             : productName(key) }))} />
       </div>
       <div className="rail-groups">
-        <GroupedCards cards={visibleCards} selected={selected} onSelect={onSelect} onEditPeriod={onEditPeriod} vendor={activeVendor} order={order} />
+        <GroupedCards cards={visibleCards} selected={selected} onSelect={onSelect} onEditPeriod={onEditPeriod} vendor={activeVendor} order={order} visibility={visibility} />
         {!visibleCards.some(card => card.vendor !== "all" && (activeVendor === "all" || card.group === activeVendor)) &&
           <div className="rail-empty">{t("All accounts in this view are hidden. Restore them in subscription settings.", "Wszystkie konta w tym widoku są ukryte. Przywróć je w ustawieniach subskrypcji.")}</div>}
       </div>
-      {editing && <SubscriptionRailSettings onClose={() => setEditing(false)} move={move} hidden={hidden} toggleHidden={toggleHidden}
-        groups={groups.filter(g => g.key !== "all").map(g => ({ key: `group:${g.key}`, label: productName(g.key),
+      {editing && <SubscriptionRailSettings onClose={() => setEditing(false)} move={move} visibility={visibility}
+        groups={groups.filter(g => g.key !== "all").map(g => ({ key: `group:${g.key}`, vendor: g.key, label: productName(g.key),
           accounts: [...ordered(g.active, order, c => `card:${c.id}`), ...ordered(g.inactive, order, c => `card:${c.id}`)]
             .map(c => ({ key: `card:${c.id}`, label: subscriptionName(c), active: c.active,
               source: c.accountSources?.join(", ") || c.id, plan: subscriptionPlan(c.vendor, c.plan) })) }))} />}
@@ -209,7 +184,7 @@ function GroupedCards({
   cards,
   selected,
   onSelect,
-  onEditPeriod, vendor, order,
+  onEditPeriod, vendor, order, visibility,
 }: {
   cards: RosterCard[];
   selected: string;
@@ -217,36 +192,46 @@ function GroupedCards({
   vendor: string;
   onEditPeriod?: (id: string) => void;
   order: string[];
+  visibility: SubscriptionVisibility;
 }) {
   const { t } = useI18n();
   const groups = ordered(groupRoster(cards), order, (g) => `group:${g.key}`).sort((a, b) => Number(b.key === "all") - Number(a.key === "all"));
   const renderCards = (items: RosterCard[]) => {
     const sorted = ordered(items, order, (c) => `card:${c.id}`);
-    return sorted.map((c) => <div key={c.id} data-subscription={c.id}>
-      {c.active ? <SubscriptionCard card={c} selected={c.id === selected} onSelect={onSelect} />
-        : <InactiveSubscriptionCard card={c} selected={c.id === selected} onSelect={onSelect} />}
-      {onEditPeriod && c.vendor !== "all" && <button type="button" className="ui-link-button sub-period-link"
-        aria-label={t("Edit plan period", "Edytuj okres planu") + " · " + subscriptionName(c)}
-        onClick={() => onEditPeriod(c.id)}>{t("Edit plan period", "Edytuj okres planu")}</button>}
-    </div>);
+    return sorted.map((c) => {
+      const editable = onEditPeriod != null && c.vendor !== "all";
+      const hideTitle = t("Hide account", "Ukryj konto");
+      return <div key={c.id} data-subscription={c.id} className={`sub-card-slot${editable ? " has-edit" : ""}${c.vendor !== "all" ? " has-hide" : ""}`}>
+        {c.active ? <SubscriptionCard card={c} selected={c.id === selected} onSelect={onSelect} />
+          : <InactiveSubscriptionCard card={c} selected={c.id === selected} onSelect={onSelect} />}
+        {/* A sibling of the card button (buttons cannot nest), placed over the account line's free end. */}
+        {c.vendor !== "all" && <button type="button" className="rail-icon-button sub-hide" title={hideTitle}
+          aria-label={hideTitle + " · " + subscriptionName(c)} onClick={() => visibility.toggleAccount("card:" + c.id, c.group, c.active)}>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" aria-hidden="true">
+            <path d="M2 2l12 12M6 4a7 7 0 0 1 2-.3C12 3.7 15 8 15 8a13 13 0 0 1-2.2 2.4M10 12a7 7 0 0 1-2 .3C4 12.3 1 8 1 8a13 13 0 0 1 2.2-2.4M6.5 6.5a2.1 2.1 0 0 0 3 3" />
+          </svg>
+        </button>}
+        {editable && <button type="button" className="rail-icon-button sub-period-edit"
+          aria-label={t("Edit plan period", "Edytuj okres planu") + " · " + subscriptionName(c)}
+          title={t("Edit plan period", "Edytuj okres planu")}
+          onClick={() => onEditPeriod?.(c.id)}>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+            <path d="M11 2.5l2.5 2.5L5.5 13H3v-2.5z" /><path d="M9.5 4l2.5 2.5" />
+          </svg>
+        </button>}
+      </div>;
+    });
   };
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [expandedInactive, setExpandedInactive] = useState<Record<string, boolean>>(readExpanded);
-  const toggleInactive = useCallback((key: string) => {
-    setExpandedInactive((prev) => {
-      const next = { ...prev, [key]: prev[key] !== true };
-      if (!next[key]) delete next[key];
-      writeExpanded(next);
-      return next;
-    });
-  }, []);
   return (
     <>
       {groups.map((g) => {
         if (vendor !== "all" && g.key !== vendor) return null;
         const single = g.active.length === 1 && g.inactive.length === 0;
         const isCollapsed = collapsed[g.key] === true;
-        const showInactive = expandedInactive[g.key] === true;
+        const showInactive = visibility.isExpanded(g.key);
+        const pinned = g.inactive.filter(c => visibility.isPinned("card:" + c.id));
+        const archived = g.inactive.filter(c => !visibility.isPinned("card:" + c.id));
         const worst = g.active.reduce<RosterCard | null>(
           (a, c) => (c.usedPercent != null && (a == null || a.usedPercent == null || c.usedPercent > a.usedPercent) ? c : a),
           null
@@ -269,10 +254,11 @@ function GroupedCards({
               </button>
             )}
             {!isCollapsed && renderCards(g.active)}
-            {!isCollapsed && g.inactive.length > 0 && (
-              <InactiveGroupLine count={g.inactive.length} expanded={showInactive} onToggle={() => toggleInactive(g.key)} />
+            {!isCollapsed && renderCards(pinned)}
+            {!isCollapsed && archived.length > 0 && (
+              <InactiveGroupLine count={archived.length} expanded={showInactive} onToggle={() => visibility.toggleExpanded(g.key)} />
             )}
-            {!isCollapsed && showInactive && renderCards(g.inactive)}
+            {!isCollapsed && showInactive && renderCards(archived)}
           </div>
         );
       })}
@@ -291,7 +277,8 @@ export function InactiveGroupLine({
   const { t } = useI18n();
   return (
     <button type="button" data-inactive-line={count} onClick={onToggle} className="rail-inactive-line" aria-expanded={expanded}
-      title={t("Show inactive subscriptions and their history.", "Pokaż nieaktywne subskrypcje i ich historię.")}>
+      title={expanded ? t("Collapse inactive accounts", "Zwiń nieaktywne konta")
+        : t("Show inactive subscriptions and their history.", "Pokaż nieaktywne subskrypcje i ich historię.")}>
       <span>{expanded ? "−" : "+"}</span>
       <span>{inactiveCountLabel(count)}</span>
     </button>
@@ -349,11 +336,14 @@ function ProbeStatus({ probe }: { probe: ProbeCopy }) {
 function ResetTime({ hours }: { hours: number | null }) {
   return <span data-reset-time>{hours != null ? duration(hours) : "—"}</span>;
 }
-function Meter({ used, elapsed, color, dim }: { used: number | null; elapsed: number | null; color: string; dim?: boolean }) {
+function Meter({ used, elapsed, color, dim, share }: {
+  used: number | null; elapsed: number | null; color: string; dim?: boolean; share?: ShareView | null;
+}) {
   const { t } = useI18n();
+  const split = !dim && share?.sample?.used === used ? share.split : null;
   return (
     <span className="sub-card-bar">
-      {used != null && <span className="is-fill" style={{ right: `${100 - Math.min(100, used)}%`, background: color, opacity: dim ? 0.45 : 1 }} />}
+      {split ? <ShareBar split={split} /> : used != null && <span className="is-fill" style={{ right: `${100 - Math.min(100, used)}%`, background: color, opacity: dim ? 0.45 : 1 }} />}
       {elapsed != null && <span className="is-elapsed" style={{ left: `${Math.min(100, elapsed)}%` }} title={`${pct(elapsed)} ${t("of window time has passed", "czasu okna minęło")}`} />}
     </span>
   );
@@ -380,6 +370,10 @@ function SubscriptionCard({
   const noGauge = card.grok != null && !hasData && estimate == null && probe?.state !== "none";
   const missing = missingRateIn(card.unpricedModels, useMissingRates());
   const second = card.second;
+  const readShare = useShareReader();
+  const share = hasData && !isAll ? readShare(cardShareProps(card)) : null;
+  const secondShare = second?.minutes && second.usedPercent != null
+    ? readShare({ account: card.id, provider: card.group, minutes: second.minutes, reset: second.resetIso }) : null;
   const secondColor =
     second?.usedPercent == null
       ? "var(--faint)"
@@ -426,7 +420,12 @@ function SubscriptionCard({
           {card.paceRatio != null ? `${card.paceRatio.toFixed(2)}×` : "—"}
         </span>
       </div>
-      {!noGauge && <Meter used={used} elapsed={elapsed} color={card.spent ? "var(--crit)" : providerColor(card.vendor)} dim={stale} />}
+      {!noGauge && <Meter used={used} elapsed={elapsed} color={card.spent ? "var(--crit)" : providerColor(card.vendor)} dim={stale} share={share} />}
+      {share && <div className="sub-card-share-key" title={share.title}>
+        {share.split && <i className="limit-share-mine" />}
+        <span className="sub-card-share" title={share.title}>{share.text}</span>
+        {share.split && <span>{t("of the full limit", "całego limitu")}</span>}
+      </div>}
       <div className="sub-card-row is-meta">
         {!noGauge ? <span>{t("reset", "reset")} <ResetTime hours={card.remainingHours} /></span> : <span />}
         {probe != null
@@ -445,7 +444,8 @@ function SubscriptionCard({
           }>
           <span>{second.label}</span>
           <b style={{ color: secondColor }}>{second.usedPercent != null ? pct(second.usedPercent) : "—"}</b>
-          <Meter used={second.usedPercent} elapsed={second.elapsedPercent} color={secondColor} />
+          {secondShare && <span className="sub-card-share" title={secondShare.title}>{secondShare.text}</span>}
+          <Meter used={second.usedPercent} elapsed={second.elapsedPercent} color={secondColor} share={secondShare} />
           <ResetTime hours={second.remainingHours} />
         </div>
       )}

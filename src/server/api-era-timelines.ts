@@ -10,6 +10,7 @@ import { round2 } from "./api-report-values";
 import type { EraDeclaration } from "./eras";
 import { subscriptionDailyUsage, isUsageProvider, SubscriptionUsageUnavailable, subscriptionUsageUnavailableResponse } from "./subscription-usage";
 import { periodEras } from "./subscription-maps";
+import { reportSubscriptions, usageProviderOf } from "./report-subscriptions";
 import { normEraVendor } from "./eras";
 import { observedVendorAccounts } from "./account-identity";
 
@@ -58,7 +59,7 @@ export interface EraSegment {
   home: string | null;
   from: string | null;
   until: string | null;
-  /** false = no accounts.json entry at all, i.e. one implicit open era. */
+  /** Whether this subscription has an explicit entry in accounts.json. */
   declared: boolean;
   vendor_account: string | null;
   vendor_account_source: "declared" | "observed" | null;
@@ -265,13 +266,14 @@ export function buildEraTimelines(ctx: AppContext): EraTimelinesPayload {
   const probes = subscriptionProbeDays(ctx);
 
   const intervalUsage = new Map<string, Map<string, DayUsage[]>>();
-  const declared = ctx.accounts.subscriptions || [];
+  const known = reportSubscriptions(ctx);
+  const declared = new Set((ctx.accounts.subscriptions ?? []).map(sub => sub.id.toLowerCase()));
   const periods = periodEras(ctx.sqlite, ctx.accounts);
   const observed = observedVendorAccounts(ctx);
   const today = new Date().toISOString().slice(0, 10);
   const ids: string[] = [];
   const seenIds = new Set<string>();
-  for (const entry of declared) {
+  for (const entry of known) {
     const key = entry.id.toLowerCase();
     if (!entry.id || seenIds.has(key)) continue;
     seenIds.add(key);
@@ -279,8 +281,10 @@ export function buildEraTimelines(ctx: AppContext): EraTimelinesPayload {
   }
   const subscriptions: SubscriptionEraTimeline[] = ids.map((id) => {
     const key = id.toLowerCase();
-    const entries = sortedEraEntries(periods.filter((entry) => entry.id.toLowerCase() === key));
-    const metadata = declared.find(entry => entry.id.toLowerCase() === key)!;
+    const metadata = known.find(entry => entry.id.toLowerCase() === key)!;
+    const provider = usageProviderOf(metadata.vendor) ?? normEraVendor(metadata.vendor);
+    const entries = sortedEraEntries(periods.filter((entry) => entry.id.toLowerCase() === key
+      && (usageProviderOf(entry.vendor) ?? normEraVendor(entry.vendor)) === provider));
     const observedAccount = observed.get(key) ?? null;
     const segments: EraSegment[] = entries.map((entry, index) => {
       const account = metadata.account?.trim() || null;
@@ -301,7 +305,7 @@ export function buildEraTimelines(ctx: AppContext): EraTimelinesPayload {
         home: entry.source_home ?? entry.home ?? null,
         from,
         until,
-        declared: true,
+        declared: declared.has(key),
         vendor_account: account ?? observedAccount,
         vendor_account_source: account ? "declared" : observedAccount ? "observed" : null,
         stats: eraSegmentStats(

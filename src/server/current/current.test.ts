@@ -66,6 +66,23 @@ function request(pathname = "/api/bootstrap", init?: RequestInit) {
     expect(sub.status).toBe("ready");
     expect(sub.data.limits[0]?.used_percent).toBe(40);
   });
+  it("presents a period owner outside the declared list against the writer's unchanged configuration", () => {
+    const db = database();
+    replaceDeclaredPeriods(db, ACCOUNT_PERIODS, [{ provider: "codex", subject: SOURCE, value: "seen",
+      from: "2026-09-05T11:58:00Z", until: null, origin: "declared", firstSeen: null, lastSeen: null, readings: 0, evidence: "fixture" }]);
+    sample(db);
+    settle(db);
+    const ctx = { sqlite: db, accounts: config };
+    const changes = db.query("SELECT total_changes() n").get();
+    const snapshot = currentSnapshot(ctx, NOW) as BootstrapSnapshot;
+    expect(snapshot.status).toBe("ready");
+    expect(snapshot.data.subscriptions.map(s => s.id)).toEqual(["sub", "seen"]);
+    const detected = currentSnapshot(ctx, NOW, "seen") as CurrentEnvelope<CurrentSubscription>;
+    expect(detected.data).toMatchObject({ vendor: "codex", binding_active: true, identity_basis: "unknown" });
+    expect(detected.data.limits[0]?.used_percent).toBe(40);
+    expect(config.subscriptions).toEqual([declaration]);
+    expect(db.query("SELECT total_changes() n").get()).toEqual(changes);
+  });
   it("GET reads the published projection after restart without history or writes", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-current-v2-")); directories.push(directory);
     const file = path.join(directory, "atlas.sqlite"), db = database(file);

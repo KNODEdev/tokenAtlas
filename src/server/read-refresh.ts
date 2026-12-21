@@ -2,7 +2,7 @@ import { latestAccountState } from "./account-probes";
 import type { AppContext } from "./app-context-types";
 import { dataConfigurationStamp } from "./data-views";
 import { storedScopeOf, WINDOW_SCREENS } from "./window-screens";
-import { hasWindowAnswers, windowAnswerMarkedSince, windowAnswerMarkSeq } from "../db/window-answers";
+import { hasWindowAnswers, windowAnswerMarkedSince, windowAnswerMarkSeq, windowMarkFilter } from "../db/window-answers";
 import { withReadSnapshot } from "../db/analysis";
 import type { ReadRefreshCheck } from "../shared/read-refresh";
 import { readingsRevision } from "./cache";
@@ -31,13 +31,18 @@ export function readRefreshCheck(ctx: AppContext, url: URL): ReadRefreshCheck | 
     const dependencies: Record<string, string> = {};
     let latest: ReturnType<typeof latestAccountState> | undefined;
     const readLatest = () => latest ??= latestAccountState(ctx);
-    for (const pathname of new Set(paths as string[])) {
+    const distinctPaths = new Set(paths as string[]);
+    // Only scan for account pairs when several lookups would traverse a backlog.
+    const mayOverlap = !reset && cursor - from > 128 && distinctPaths.size > 1
+      ? windowMarkFilter(ctx.sqlite, from) : undefined;
+    for (const pathname of distinctPaths) {
       // Only application-relative paths; the registry owns account/provider/range semantics.
       if (!pathname.startsWith("/api/") || pathname.startsWith("//")) continue;
       const request = new URL(pathname, url.origin), scope = storedScopeOf(ctx, request);
       if (!scope || !Number.isFinite(scope.fromMs) || scope.untilMs !== null && !Number.isFinite(scope.untilMs)) continue;
       dependencies[pathname] = WINDOW_SCREENS[request.pathname]?.configuration?.(ctx, request, readLatest) ?? "shared";
-      if (!reset && !windowAnswerMarkedSince(ctx.sqlite, scope, from!)) unchanged.push(pathname);
+      if (!reset && (cursor === from || mayOverlap?.(scope) === false || !windowAnswerMarkedSince(ctx.sqlite, scope, from)))
+        unchanged.push(pathname);
     }
     return { from, cursor, configuration, reset, dependencies, unchanged };
   });

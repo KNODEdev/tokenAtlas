@@ -28,6 +28,7 @@
 .lanes-reset { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
 .lanes-moment { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--accent); pointer-events: none; }
 .lanes-value { font-size: var(--fs-3); line-height: 1.4; }
+.lanes-share { margin-left: var(--s-3); color: var(--accent); white-space: nowrap; }
 .lanes-figure { font-family: var(--font-figure); font-size: var(--fs-5); font-weight: 500; }
 .lanes-muted { color: var(--muted); }
 .lanes-suggest { display: flex; align-items: baseline; gap: var(--s-4); flex-wrap: wrap; margin: var(--s-4) 0 var(--s-6); padding: var(--s-4) var(--s-6); background: var(--ok-soft); border-radius: var(--r-chip); font-size: var(--fs-4); }

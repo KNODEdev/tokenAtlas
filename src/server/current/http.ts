@@ -5,12 +5,14 @@ import type {
 } from "../../web/lib/current-contract";
 import type { SourceDeclaration } from "../archive-source";
 import { loadAccountResolver } from "../account-resolver";
+import { detectedSubscriptions } from "../report-subscriptions";
+import type { AppContext } from "../app-context-types";
 import { archiveSourceKey } from "../event-source";
 import { ARCHIVE_LOGICAL_ROOT } from "../../config/paths";
 import { currentConfigFingerprint, currentRegistry, registryFingerprint } from "./registry";
 import { projectionState, readCurrentSubject, type StoredLimit } from "./store";
 
-export interface CurrentContext {
+export interface CurrentContext extends Pick<AppContext, "codexDiscovery" | "vendorDiscovery"> {
   sqlite: Database;
   accounts: { subscriptions: SubscriptionDeclaration[]; sources: SourceDeclaration[] };
   attributionBlocked?: boolean;
@@ -54,7 +56,8 @@ export function currentSnapshot(ctx: CurrentContext, now = new Date().toISOStrin
   // No DDL, probe queries, live polling or rebuilding is permitted in this path.
   return ctx.sqlite.transaction((): CurrentEnvelope<BootstrapData | CurrentSubscription> | null => {
     const registry = currentRegistry(ctx.accounts.subscriptions, now);
-    const presented = activeBindings(ctx, registry, Date.parse(now));
+    // The writer's configuration fingerprint covers declarations only. Its stored subjects also include observed owners.
+    const presented = activeBindings(ctx, [...registry, ...currentRegistry(detectedSubscriptions(ctx), now)], Date.parse(now));
     const selected = id == null ? undefined : presented.find((row) => row.id === id);
     if (id != null && !selected) return null;
     const state = projectionState(ctx.sqlite);

@@ -379,6 +379,7 @@ input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
   box-shadow: var(--lift), var(--shadow);
 }
 .ui-picker-search { width: 100%; margin-bottom: var(--s-3); }
+.ui-picker-reveal { font-size: var(--fs-3); margin: var(--s-2) var(--s-4) var(--s-3); }
 .ui-picker-list { list-style: none; margin: 0; padding: 0; max-height: min(60vh, 520px); overflow-y: auto; }
 .ui-picker-group {
   display: flex; align-items: center; gap: var(--s-3); padding: var(--s-4) var(--s-4) var(--s-2);

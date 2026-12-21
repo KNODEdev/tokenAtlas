@@ -152,6 +152,17 @@ export interface ProbeCopy {
 
 export function probeCopy(probe: RosterProbe, nowMs = Date.now()): ProbeCopy {
   const trail = machinesTrail(probe.machines, nowMs, probe.provider);
+  if (probe.state === "none" && probe.undeclared?.length) {
+    // The profile is signed in and probed, but no source declares it, so no reading has an owner.
+    const line = translate("profile not added as a source", "profil nie jest dodany jako źródło");
+    const where = probe.undeclared.map((p) => `${machineLabel(p.machine)} — ${p.home}`).join("; ");
+    const body = translate("{0}: add it in Settings › Advanced configuration", `${where}: dodaj go w Ustawienia › Zaawansowana konfiguracja`, [where]);
+    const detail = translate(
+      "This account is signed in on {0}, but no source declares that profile, so its readings are not assigned to this subscription. Add the profile as a source in Settings › Advanced configuration; no new sign-in is needed.",
+      `To konto jest zalogowane na ${where}, ale żadne źródło nie deklaruje tego profilu, więc odczyty nie są przypisane do tej subskrypcji. Dodaj profil jako źródło w Ustawienia › Zaawansowana konfiguracja; nowe logowanie nie jest potrzebne.`, [where],
+    );
+    return { state: "none", status: line, line, trail: body, detail };
+  }
   if (probe.state === "none") {
     const line = translate(
       "no computer is reading this limit",

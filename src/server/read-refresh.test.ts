@@ -72,6 +72,30 @@ test("folded, reversed or missing cursors and configuration changes fall back to
   }finally{f.sqlite.close();}
 });
 
+test("a backlog is filtered once, keeping wildcard, time and overflow checks exact", () => {
+  const { sqlite, check, paths, change } = fixture();
+  try {
+    const start = check().cursor;
+    const insert = sqlite.query("INSERT INTO window_answer_marks(provider,account,from_ms,until_ms,created_ms) VALUES('codex',?,0,NULL,0)");
+    for (let i = 0; i < 500; i++) insert.run("other");
+    const spy = spyOn(sqlite, "query");
+    try {
+      expect(check(start).unchanged).toEqual(paths.slice(0, 4));
+      expect(spy.mock.calls.filter(([sql]) => sql.includes("SELECT DISTINCT provider,account FROM window_answer_marks"))).toHaveLength(1);
+      expect(spy.mock.calls.filter(([sql]) => sql.includes("SELECT 1 FROM window_answer_marks m,"))).toHaveLength(0);
+    } finally { spy.mockRestore(); }
+    change("*", "seat-a");
+    expect(check(start).unchanged).toEqual([paths[1]!, paths[2]!, paths[3]!]);
+    change("codex", "*", "2026-07-02", "2026-07-03");
+    expect(check(start).unchanged).toEqual([paths[1]!, paths[3]!]);
+    const next = check().cursor;
+    for (let i = 0; i < 150; i++) insert.run("unrelated" + i);
+    insert.run("seat-b");
+    expect(check(next).unchanged).toEqual([paths[0]!, paths[2]!, paths[3]!]);
+    expect(check(next, [paths[1]!]).unchanged).toEqual([]);
+  } finally { sqlite.close(); }
+});
+
 test("a no-op check does not schedule refreshes and malformed or unregistered paths are never certified",()=>{
   const f=fixture();
   try{

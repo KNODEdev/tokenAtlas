@@ -47,7 +47,7 @@ import { advanceCodexStampDays } from "../db/codex-stamp-days";
  * The background writer's job queue (U2.1). Outside a sync run, every multi-row write to the
  * database is one of these jobs, run in this order by the one background worker: the current
  * projection first (readings must reach the screen within a second) and the credit notices that follow its
- * cards, then the analysis rebuild,
+ * cards, then prepared answers and the analysis rebuild,
  * the price ledgers, account periods, limit windows, window sums, the rebuild's readiness, delivery of
  * the gauge journal and the slow archive verification (files only).
  *
@@ -123,6 +123,8 @@ function hasTables(db: Database, names: readonly string[]): boolean {
     .get(...names) as { n: number }).n === names.length;
 }
 
+// Leave room for fresh readings between repeat passes over a historical backlog.
+const BACKLOG_SLICE_MS = 250;
 const JOBS: readonly BackgroundJob[] = [
   { scope: "current-projection", independentOfRebuild: true, run(turn) {
     if (!hasTables(turn.db, ["current_projection_state"])) return false;
@@ -143,6 +145,12 @@ const JOBS: readonly BackgroundJob[] = [
   { scope: "credit-notices", independentOfRebuild: true, run(turn) {
     return advanceCreditNotices(turn.db, { decode: decodeNoticePools, canWrite: turn.canWrite }).pending;
   } },
+  // Publish completed reads before historical work. Later changes still invalidate them via their checked sequence.
+  { scope: "window-answers", independentOfRebuild: true, run(turn, result) {
+    if (turn.answers?.length) storeWindowAnswers(turn.db, turn.answers);
+    result.answersStored = true;
+    return false;
+  } },
   { scope: "analysis-rebuild", run(turn) { runAnalysisRebuild(turn.db, turn.config); return false; } },
   { scope: "first-token-times", run(turn) {
     const status = advanceFirstTokenTimes(turn.db, { reader: turn.firstTokenReader, canWrite: turn.canWrite, budgetMs: Math.min(250, turn.turnMs || 250) });
@@ -155,7 +163,7 @@ const JOBS: readonly BackgroundJob[] = [
     if (turn.canWrite()) installModelSpeedTracking(turn.db);
     // The same homes and source homes the report readers use; a different set changes the scope's source stamp.
     const prices = advanceAllUsagePrices(turn.db, turn.rates, turn.config.sources, codexPhysicalSourceHomes(turn.config.sources),
-      { limit: 500, steps: 4, turnMs: turn.turnMs, canWrite: turn.canWrite });
+      { limit: 500, steps: 4, turnMs: Math.min(BACKLOG_SLICE_MS, turn.turnMs), canWrite: turn.canWrite });
     return !!(prices.codex?.progressed && prices.codex.executablePending || prices.othersPending);
   } },
   { scope: "model-speed-modes", run(turn) {
@@ -207,7 +215,7 @@ const JOBS: readonly BackgroundJob[] = [
   // Limit windows follow the readings and periods published above.
   { scope: "limit-windows", run(turn, result) {
     const windows = advanceLimitWindows(turn.db, { sources: turn.config.sources, subscriptions: turn.config.subscriptions,
-      budgetMs: Math.min(1000, turn.turnMs), canWrite: turn.canWrite });
+      budgetMs: Math.min(BACKLOG_SLICE_MS, turn.turnMs), canWrite: turn.canWrite });
     if (windows) (result.registersPending ??= {}).limitWindows = windows.pending;
     return !!(windows?.progressed && windows.pending);
   } },
@@ -215,7 +223,7 @@ const JOBS: readonly BackgroundJob[] = [
   { scope: "window-usage", run(turn, result) {
     if (!turn.rates) return false;
     const sums = advanceWindowUsage(turn.db, { rateCards: turn.rates, subscriptions: turn.config.subscriptions,
-      budgetMs: Math.min(1000, turn.turnMs), canWrite: turn.canWrite, ...(turn.holdsWriter ? { holdsWriter: turn.holdsWriter } : {}) });
+      budgetMs: Math.min(BACKLOG_SLICE_MS, turn.turnMs), canWrite: turn.canWrite, ...(turn.holdsWriter ? { holdsWriter: turn.holdsWriter } : {}) });
     (result.registersPending ??= {}).windowSums = sums.pending;
     return !!(sums.progressed && sums.pending);
   } },
@@ -294,12 +302,7 @@ const JOBS: readonly BackgroundJob[] = [
         sourceHomes: codexPhysicalSourceHomes(turn.config.sources) });
     return false;
   } },
-  // Window answers (db/window-answers.ts): publish the computed ones, fold old marks into the stored ones.
-  { scope: "window-answers", independentOfRebuild: true, run(turn, result) {
-    if (turn.answers?.length) storeWindowAnswers(turn.db, turn.answers);
-    result.answersStored = true;
-    return foldWindowAnswerMarks(turn.db);
-  } },
+  { scope: "window-answer-fold", independentOfRebuild: true, run: turn => foldWindowAnswerMarks(turn.db) },
   { scope: "gauge-journal", independentOfRebuild: true, run(turn, result) {
     if (!turn.journal || !hasTables(turn.db, ["gauge_journal_outbox"])) return false;
     result.journal = deliverGaugeJournal(turn.db, turn.journal, turn.canWrite);

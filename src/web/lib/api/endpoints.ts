@@ -1,4 +1,5 @@
 import type { AccountPeriodsView, PeriodEdit, PeriodEditPreview, PeriodEditResult } from "../../../shared/account-periods";
+import type { LimitShareEdit, LimitShareSettings, LimitShares, LocalCourse } from "../../../shared/limit-shares";
 import type { ClaudeLoginResponse, ClaudeLoginView } from "../../../shared/claude-login";
 import type { ArchiveMoveStatus } from "../../../shared/archive-move";
 import type { CloudSessionsResponse } from "../../../shared/cloud-sessions";
@@ -35,6 +36,10 @@ export const api = {
   claudeLoginStart: (subject: string) => post<{ login: ClaudeLoginView }>("/api/claude-login", { subject }),
   accounts: (signal?: AbortSignal) => get<AccountsResponse>("/api/accounts", undefined, signal),
   accountPeriods: () => get<AccountPeriodsView>("/api/account-periods"),
+  limitShares: (signal?: AbortSignal) => get<LimitShares>("/api/limit-shares", undefined, signal),
+  limitShareCourse: (params: { provider: string; account: string; counter: string; course: string }, signal?: AbortSignal) =>
+    get<LocalCourse | null>("/api/limit-shares", params, signal),
+  saveLimitShare: (edit: LimitShareEdit) => post<LimitShareSettings>("/api/limit-shares", edit),
   previewPeriodEdit: (edit: PeriodEdit) => post<PeriodEditPreview>("/api/account-periods", { ...edit, preview: true }),
   savePeriodEdit: (edit: PeriodEdit) => post<PeriodEditResult>("/api/account-periods", edit),
   /** Which days of each priced subscription's traffic have no plan price (the Projects screen's "no plan price"). */
@@ -206,10 +211,10 @@ export const api = {
   }, signal?: AbortSignal) => get<EventsResponse>("/api/events", p, signal),
   conversationCourse: (p: import("../../../shared/conversation-course").ConversationRef & { context?: "1" }, signal?: AbortSignal) =>
     get<import("../../../shared/conversation-course").ConversationCourse>("/api/conversation-course", { ...p }, signal),
-  subjects: (p?: { idle_gap?: number; since?: string; until?: string }) =>
-    get<SubjectListResponse>("/api/repo-history", p),
+  subjects: (p?: { idle_gap?: number; since?: string; until?: string }, signal?: AbortSignal) =>
+    get<SubjectListResponse>("/api/repo-history", p, signal, { reuseSettled: true }),
   projectCost: (p?: { since?: string; until?: string }, signal?: AbortSignal) =>
-    get<ProjectCostResponse>("/api/project-cost", p, signal),
+    get<ProjectCostResponse>("/api/project-cost", p, signal, { reuseSettled: true }),
   repoHistory: (p: {
     repo?: string;
     project?: string;

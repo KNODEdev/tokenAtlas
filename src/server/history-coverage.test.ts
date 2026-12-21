@@ -116,6 +116,18 @@ describe("history coverage", () => {
       expect(buildHistoryCoverage(ctx).subscriptions[0]!.usage).toMatchObject({ active_days: 1, calls: 1, tokens: 120 });
     } finally { sqlite.close(); }
   });
+  it("retains a login with recorded periods in history after its profile is no longer available", async () => {
+    const sqlite = coverageDb();
+    try {
+      sqlite.run(`INSERT INTO events(home,path,ts,model,in_tok,cached_in,cache_write,out_tok) VALUES ('${GAUGE_HOME}', 'a.jsonl', '2026-01-01T12:00:00Z', 'gpt-test', 100, 0, 0, 20)`);
+      const ctx = context(sqlite);
+      ctx.accounts.subscriptions = [];
+      const response = handleHistoryCoverage(ctx, new URL("http://local/api/history-coverage?subscription=CODEX1"));
+      expect(response.status).toBe(200);
+      expect((await response.json()).subscriptions[0]).toMatchObject({ subscription: "codex1", vendor: "codex", usage: { calls: 1, tokens: 120 } });
+      expect(ctx.accounts.subscriptions).toEqual([]);
+    } finally { sqlite.close(); }
+  });
   it("reports one persistent account even when several machine declarations share its id", () => {
     const sqlite = coverageDb();
     try {

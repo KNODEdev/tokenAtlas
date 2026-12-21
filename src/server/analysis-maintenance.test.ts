@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startAnalysisMaintenance } from "./analysis-maintenance";
+import type { WindowAnswer } from "../db/window-answers";
 import { EventEmitter } from "node:events";
 import type { Worker } from "node:worker_threads";
 
@@ -38,6 +39,45 @@ test("native completions drain separately, retain gated work and give full turns
     expect(maintenance.running).toBe(false); expect(maintenance.pending).toBe(true);
     allowed = true; maintenance.update(); expect(messages.at(-1)?.firstTokenOnly).toBe(true);
     finish();
+  } finally { await maintenance.close(); }
+});
+
+test("answer publication bounds each turn and returns an interrupted batch before the remaining answers", async () => {
+  const batches: string[][] = [], timers: Array<() => void> = [];
+  const answers: WindowAnswer[] = Array.from({ length: 19 }, (_, i) => ({
+    route: "/api/codex-accounting", key: String(i), family: "report", configuration: "1",
+    scope: { provider: "codex", account: "seat", fromMs: 0, untilMs: null },
+    checked: 1, builtAt: 1, expiresAt: null, status: 200, version: "1", headers: [],
+    body: i === 0 ? "a".repeat(4 * 1024 * 1024 + 1) : "{}",
+  }));
+  const keys = answers.map(answer => answer.key);
+  class FakeWorker extends EventEmitter {
+    unref() {} ref() {}
+    postMessage(message: { answers?: WindowAnswer[]; close?: boolean }) {
+      if (message.close) queueMicrotask(() => this.emit("exit", 0));
+      else batches.push(message.answers!.map(answer => answer.key));
+    }
+  }
+  const worker = new FakeWorker();
+  const maintenance = startAnalysisMaintenance(":memory:", () => ({ subscriptions: [], sources: [] }), undefined, undefined, {
+    createWorker: () => worker as unknown as Worker,
+    setTimeout: ((fn: () => void) => { timers.push(fn); return { unref() {} }; }) as unknown as typeof setTimeout,
+    answers: { take: () => answers.splice(0), giveBack: batch => answers.unshift(...batch) },
+  });
+  const finish = (answersStored: boolean) => worker.emit("message", { catchUpNeeded: false, errors: {}, answersStored });
+  try {
+    maintenance.update();
+    expect(batches[0]).toEqual(["0"]);
+    finish(false);
+    expect(answers.map(answer => answer.key)).toEqual(keys);
+    expect(timers).toHaveLength(0);
+    maintenance.update(); finish(true);
+    timers.shift()!(); finish(true);
+    timers.shift()!(); finish(true);
+    expect(batches.slice(1).map(batch => batch.length)).toEqual([1, 16, 2]);
+    expect(batches.slice(1).flat()).toEqual(keys);
+    expect(answers).toHaveLength(0);
+    expect(maintenance.pending).toBe(false);
   } finally { await maintenance.close(); }
 });
 

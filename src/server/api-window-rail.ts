@@ -23,6 +23,7 @@ import { planPeriodIndex, effectivePlanPeriods } from "./account-periods";
 import { parseCapacityCounter } from "../shared/manual-capacity";
 import type { AppContext } from "./app-context-types";
 import { accountResolverOf, resolveAccountScope } from "./account-scope";
+import { providerOfSubscription } from "./report-subscriptions";
 import { HOUR_MS, round2 } from "./api-report-values";
 import { buildGrokLimit } from "./grok-limit";
 import { grokGaugeFor, grokAccounts } from "./grok-roster-read";
@@ -1040,8 +1041,7 @@ function readWindowRail(ctx: AppContext, url: URL): Response {
   }
   const declaredProvider = declaredProviders.size === 1 ? [...declaredProviders][0]! : null;
   // A detected login with no readings yet is a known account with no windows, not an unknown one.
-  const discoveredProvider = ctx.vendorDiscovery?.accounts.find((a) => a.id.toLowerCase() === account.toLowerCase())?.vendor ?? null;
-  const provider = providerRow?.provider ?? declaredProvider ?? discoveredProvider;
+  const provider = providerRow?.provider ?? declaredProvider ?? providerOfSubscription(ctx, account);
   if (provider === "codex") {
     const minutes = url.searchParams.get("window") === "300" ? 300 : 10080;
     let segments: ProbeLimitWindow[];

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Card, CardTitle, HelpBlock, Tabs } from "../components/ui";
+import { CardLimitShare } from "../components/LimitShare";
 import { duration, pct } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { subscriptionPlan } from "../lib/subscription-plan";
@@ -90,7 +91,7 @@ export function LimitWindowLanes({ cards, windowMinutes, counterName, onSelect }
             </span>
             {lane ? <LaneTrack lane={lane} color={c.color} horizon={horizon} moment={h} />
               : <span className="mono lanes-muted lanes-value">{t("no counter", "brak licznika")}</span>}
-            {lane ? <LaneValue lane={lane} moment={h} /> : <span className="mono lanes-muted lanes-value">—</span>}
+            {lane ? <LaneValue lane={lane} moment={h} card={c} /> : <span className="mono lanes-muted lanes-value">—</span>}
           </button>
         );
       })}
@@ -118,7 +119,7 @@ function LaneTrack({ lane, color, horizon, moment }: { lane: Lane; color: string
   );
 }
 
-function LaneValue({ lane, moment }: { lane: Lane; moment: number }) {
+function LaneValue({ lane, moment, card }: { lane: Lane; moment: number; card: RosterCard }) {
   const { t } = useI18n();
   const now = percentAt(lane, moment);
   const reset = hoursToReset(lane, moment);
@@ -131,6 +132,7 @@ function LaneValue({ lane, moment }: { lane: Lane; moment: number }) {
   return (
     <span className="mono lanes-value">
       <span className="lanes-figure">{pct(now)}</span>
+      {moment === 0 && <CardLimitShare card={card} className="lanes-share" />}
       <span className="lanes-muted"> · {t("reset in", "reset za")} {duration(reset)}</span>
       <br />{status}
     </span>

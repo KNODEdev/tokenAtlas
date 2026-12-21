@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useWindowShare } from "./LimitShare";
 import type { ClaudeLimitResponse } from "../lib/api";
 import { claudeReading } from "../lib/claude";
 import { compact, dayTime, duration, full, pct, polishPlural, relativeTime, usd } from "../lib/format";
@@ -114,6 +115,9 @@ export function ClaudeStatusCard({ data, model, insights, account, selectedHisto
   const { t, locale } = useI18n();
   const updating = useTrafficUpdating("claude");
   const { cur, active, used, weekly } = model;
+  const personalShare = useWindowShare(model.measured && !model.manual ? {
+    account, provider: "claude", minutes: data.window_hours * 60, reset: cur.reset_at, start: active ? null : cur.window_start,
+  } : null, used);
   const reading = claudeReading(cur);
   const drop = cur.counter_reset ?? null;
   const plan = subscriptionPlan("claude", model.plan, cur.window_start.slice(0, 10)) ?? t("plan unknown", "plan nieznany");
@@ -163,6 +167,7 @@ export function ClaudeStatusCard({ data, model, insights, account, selectedHisto
       strip={<CreditStrip view={creditStripView(accountCredit)} />}
       kpis={{
         active, usedPercent: used, usedEstimated: !model.measured, elapsedPercent: cur.elapsed_percent,
+        personalShare,
         leftNote: cur.remaining_usd != null ? `${usd(cur.remaining_usd)} API-eq` : null,
         remainingHours: cur.remaining_hours, elapsedHours: cur.elapsed_hours,
         resetIso: cur.reset_at, endedIso: cur.reset_at,
@@ -171,7 +176,7 @@ export function ClaudeStatusCard({ data, model, insights, account, selectedHisto
         pace: model.pace, perHour: model.perHour, remainingPerHour: model.remainingPerHour,
       }}
       chart={chartOverride ?? (weekly
-        ? <WindowChart control={chartControl} startMs={model.startMs} spanMs={model.spanHours * HOUR_MS} endMs={model.resetMs} active={active}
+        ? <WindowChart control={chartControl} personalShare={personalShare} startMs={model.startMs} spanMs={model.spanHours * HOUR_MS} endMs={model.resetMs} active={active}
           insight={weekly} reading={model.reading} linearEnd={model.linearEnd} exhaustionIso={model.exhaustionIso}
           tokensByDay={cur.days ? new Map(cur.days.map((d) => [d.date, d.tokens])) : null}
           units={{ options: CLAUDE_UNITS, input: { startMs: model.startMs, spanMs: model.spanHours * HOUR_MS, pools: creditPools,

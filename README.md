@@ -20,6 +20,47 @@ register incrementally. The dashboard reads prepared results. API-equivalent
 cost, allocated subscription cost and provider-reported percentages are distinct
 measures; missing evidence is not treated as zero or an invoice.
 
+### Automatic account detection
+
+Reports recognize signed-in profiles and accounts recorded in the login history.
+An account can appear in **Overview → Projects** without a manual subscription
+entry. Switching accounts keeps earlier usage with its recorded owner. A new
+login alone cannot identify earlier sessions. If two providers use the same
+account ID, a manual declaration resolves which provider to use.
+
+### Account visibility
+
+Inactive accounts start collapsed. Expand a provider’s inactive group to see its
+history, or open **Subscription settings** beside **Subscriptions** and check
+just the accounts to keep visible. **Show all** and **Hide all** apply to inactive
+accounts. Use the crossed-out eye on a card to hide it, or ↺ in settings to
+restore automatic visibility.
+
+The subscription picker follows the same preferences. Search or choose
+**Show hidden accounts** to open a hidden account temporarily. These choices
+stay in this browser and leave history, totals and reference accounts intact.
+
+### Your share of a limit
+
+In **Settings → Accounts**, choose a shared account, enable **Partial account**,
+select a **Reference account** whose usage is fully recorded, and save. This
+preference applies to this computer. The account meter keeps its provider reading.
+**Mine ≈** estimates how much of the full allowance the profiles on this computer
+used. Hover over the estimate to see the reference period and API-equivalent values.
+**Limits → Capacity → Over time** and **Cycles** show the breakdown on a 0–100%
+scale. The solid segment is this computer's estimated share, the striped segment
+is other usage, and the light segment is the unused allowance.
+In **Overview**, the bar follows the selected window. On the percentage chart,
+**Whole account** follows the provider's meter. **Mine ≈** tracks this computer's
+cumulative priced usage at each recorded reading, on the same full-limit scale.
+If the readings cannot be attributed to this computer, only the bar shows the estimate.
+
+Each counter uses a matching plan and allowance regime. The reference is the
+current cycle once it exceeds 15%, otherwise the last completed 0–100% cycle.
+The same reference applies to the cycle list in **Limits → Capacity**. Missing
+prices, incomplete records and differences in model usage can affect estimates.
+**Mine —** indicates an unavailable estimate.
+
 ## Existing integrations
 
 The source includes integrations for Codex, Claude Code, OpenCode, Grok and

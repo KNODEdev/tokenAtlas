@@ -1,0 +1,41 @@
+.limit-share-text { color: var(--accent); font-weight: var(--fw-medium); }
+.limit-share-track {
+  display: flex; position: absolute; inset: 0; overflow: hidden; border-radius: inherit;
+}
+.limit-share-track > span { flex: none; }
+.limit-share-mine { background: var(--accent); }
+.limit-share-other {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--hatch) 3px 5px), var(--pencil);
+}
+.limit-share-unused { background: var(--band); }
+.limit-share-chart .capacity-section-head { align-items: center; gap: var(--s-3); }
+.limit-share-chart .capacity-section-head > [data-capture-exclude] { margin-left: auto; }
+.limit-share-grid {
+  display: grid; align-items: center; gap: 0 var(--s-6);
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 3fr) repeat(3, max-content);
+  font-size: var(--fs-4); text-align: right;
+}
+.limit-share-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: var(--s-3) 0; border-top: var(--rule); }
+.limit-share-row > :first-child { text-align: left; }
+.limit-share-row > strong { color: var(--accent); font-weight: var(--fw-semibold); }
+.limit-share-header { color: var(--muted); font-size: var(--fs-3); border: 0; }
+.window-share-chart { margin-top: var(--s-6); }
+.window-share-chart .limit-share-mine { background: var(--ok); }
+.window-share-chart .limit-share-text { color: var(--ok); }
+.window-share-key {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+  gap: var(--s-2) var(--s-4); margin-bottom: var(--s-3); font-size: var(--fs-3); color: var(--muted);
+}
+.window-share-key > * { white-space: nowrap; }
+.limit-share-header i, .window-share-key i { display: inline-block; width: var(--s-5); height: var(--s-5); margin-right: var(--s-2); border-radius: var(--r-bar); }
+.limit-share-header .limit-share-unused, .window-share-key .limit-share-unused { box-shadow: inset 0 0 0 1px var(--line2); }
+.limit-share-plot { position: relative; height: var(--s-8); border-radius: var(--r-bar); text-align: center; }
+.limit-share-plot .limit-share-track { outline: 1px solid var(--line); }
+.limit-share-plot .limit-share-track::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), var(--hatch) calc(25% - 1px) 25%);
+}
+.limit-share-scale { display: grid; grid-template-columns: repeat(4, 1fr) 0; color: var(--faint); font-size: var(--fs-2); }
+.limit-share-scale > span { justify-self: start; transform: translateX(-50%); }
+.limit-share-scale > span:first-child { transform: none; }
+.limit-share-scale > span:last-child { transform: translateX(-100%); }

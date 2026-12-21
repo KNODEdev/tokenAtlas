@@ -228,6 +228,8 @@ export interface PickerOption {
   tag?: string | null;
   /** Listed after the rest of its group, dimmed (e.g. an inactive subscription). */
   muted?: boolean;
+  /** Accessible through search or the one-time reveal, without changing preferences. */
+  concealed?: boolean;
 }
 interface PickerSection { group?: string; color?: string; items: PickerOption[]; muted: PickerOption[] }
 /**
@@ -254,6 +256,7 @@ export function Picker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<string | null>(null);
+  const [reveal, setReveal] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const listId = useId();
@@ -264,8 +267,10 @@ export function Picker({
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
   const q = query.trim().toLowerCase();
+  const hiddenCount = options.filter(o => o.concealed).length;
   const sections: PickerSection[] = [];
   for (const option of options) {
+    if (option.concealed && !reveal && !q) continue;
     if (q && !`${option.title} ${option.group ?? ""} ${option.tag ?? ""}`.toLowerCase().includes(q)) continue;
     let section = sections.find((s) => s.group === option.group);
     if (!section) sections.push((section = { group: option.group, color: option.groupColor, items: [], muted: [] }));
@@ -275,7 +280,7 @@ export function Picker({
   const flat = sections.flatMap((s) => [...s.items, ...s.muted]);
   const optionId = (v: string) => `${listId}-${flat.findIndex((o) => o.value === v)}`;
   useEffect(() => {
-    if (open && active) document.getElementById(optionId(active))?.scrollIntoView({ block: "nearest" });
+    if (open && active && flat.some(o => o.value === active)) document.getElementById(optionId(active))?.scrollIntoView({ block: "nearest" });
   });
   const current = options.find((o) => o.value === value);
   const close = () => { setOpen(false); setQuery(""); trigger.current?.focus(); };
@@ -283,12 +288,12 @@ export function Picker({
   const onKeyDown = (event: KeyboardEvent) => {
     if (!open) return;
     if (event.key === "Escape") { event.preventDefault(); close(); return; }
-    if (event.key === "Enter" && active) { event.preventDefault(); choose(active); return; }
+    if (event.key === "Enter" && active && flat.some(o => o.value === active)) { event.preventDefault(); choose(active); return; }
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
     if (!step || flat.length === 0) return;
     event.preventDefault();
     const index = flat.findIndex((o) => o.value === active);
-    setActive(flat[(index + step + flat.length) % flat.length]!.value);
+    setActive(flat[index < 0 ? (step > 0 ? 0 : flat.length - 1) : (index + step + flat.length) % flat.length]!.value);
   };
   const renderOption = (o: PickerOption) => (
     <li key={o.value} id={optionId(o.value)} role="option" data-value={o.value} aria-selected={o.value === value}
@@ -303,7 +308,7 @@ export function Picker({
     <div className="ui-picker" ref={root} onKeyDown={onKeyDown}>
       <button ref={trigger} type="button" className="hoverline ui-selector is-strong ui-picker-trigger" aria-haspopup="listbox"
         aria-expanded={open} aria-controls={open ? listId : undefined} aria-label={ariaLabel}
-        onClick={() => { if (open) close(); else { setOpen(true); setActive(value); } }}>
+        onClick={() => { if (open) close(); else { setOpen(true); setQuery(""); setReveal(false); setActive(current?.concealed ? null : value); } }}>
         {label && <span className="ui-selector-label">{label}</span>}
         {current?.groupColor && <span className="ui-picker-dot" style={{ background: current.groupColor }} />}
         <span className="ui-picker-value">{current ? `${current.group ? `${current.group} · ` : ""}${current.title}` : value}</span>
@@ -312,12 +317,16 @@ export function Picker({
       </button>
       {open && (
         <div className="ui-picker-pop">
-          {options.length > 8 && (
+          {(options.length > 8 || hiddenCount > 0) && (
             <input autoFocus className="ui-input ui-picker-search" value={query} placeholder={t("Search…", "Szukaj…")}
               aria-label={t("Filter the list", "Filtruj listę")} aria-controls={listId}
               aria-activedescendant={active ? optionId(active) : undefined}
               onChange={(event) => { setQuery(event.target.value); setActive(null); }} />
           )}
+          {hiddenCount > 0 && !q && <label className="ui-check ui-picker-reveal">
+            <input type="checkbox" checked={reveal} onChange={() => { setReveal(!reveal); setActive(null); }} />
+            {t("Show hidden accounts", "Pokaż ukryte konta")} · {hiddenCount}
+          </label>}
           <ul role="listbox" id={listId} aria-label={ariaLabel ?? label} className="ui-picker-list">
             {sections.map((s) => (
               <Fragment key={s.group ?? ""}>

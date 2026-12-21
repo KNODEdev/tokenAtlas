@@ -7,6 +7,7 @@ import type { WindowAnswer } from "../db/window-answers";
 
 export type AnalysisMaintenanceResult = BackgroundTurnResult;
 const CATCH_UP_DELAY_MS = 25;
+const ANSWERS_PER_TURN = 16, ANSWER_BODY_CHARS = 4 * 1024 * 1024;
 const FULL_TURN_INTERVAL_MS = 1000;
 /** A turn that failed as a whole (not one job) is retried after this. */
 const FAILED_TURN_RETRY_MS = 15_000;
@@ -32,11 +33,13 @@ export function startAnalysisMaintenance(dbPath: string, config: () => CurrentCo
   let idle: Promise<void> = Promise.resolve();
   let release: () => void = () => {};
   let reported: Record<string, string> = {};
-  let sentAnswers: WindowAnswer[] = [];
+  let sentAnswers: WindowAnswer[] = [], moreAnswers = false;
   const finish = (result: AnalysisMaintenanceResult = { catchUpNeeded: false, errors: {} }) => {
     running = false; release();
     if (!result.answersStored && sentAnswers.length) runtime.answers?.giveBack(sentAnswers);
     sentAnswers = [];
+    if (moreAnswers && result.answersStored) pending = true;
+    moreAnswers = false;
     if (stopped) return;
     // A job failing the same way turn after turn is reported once.
     for (const [scope, message] of Object.entries(result.errors))
@@ -89,6 +92,18 @@ export function startAnalysisMaintenance(dbPath: string, config: () => CurrentCo
     running = true;
     idle = new Promise<void>(resolve => { release = resolve; });
     sentAnswers = firstTokenOnly ? [] : runtime.answers?.take() ?? [];
+    // Bound compression and transfer. An oversized first answer must still make progress.
+    let count = 0, chars = 0;
+    for (const answer of sentAnswers) {
+      if (count && (count >= ANSWERS_PER_TURN || chars + answer.body.length > ANSWER_BODY_CHARS)) break;
+      chars += answer.body.length;
+      count++;
+    }
+    if (count < sentAnswers.length) {
+      moreAnswers = true;
+      runtime.answers!.giveBack(sentAnswers.slice(count));
+      sentAnswers = sentAnswers.slice(0, count);
+    }
     worker.postMessage({ config: config(), firstTokenOnly, journal: runtime.journal?.() ?? null, answers: sentAnswers });
   };
   const update = () => { if (!stopped) { pending = true; dispatch(); } };

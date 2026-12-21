@@ -412,6 +412,16 @@ describe("three probe states of the percent", () => {
     expect(card!.emptyReason).toBe("no computer is reading this limit");
   });
 
+  it("names a signed-in profile that no source declares instead of saying nobody reads it", () => {
+    const row = account([]);
+    row.probe = probe({ state: "none", machines: [], undeclared: [{ machine: "EXAMPLE-MAIN", home: "C:\\Users\\a\\.codex-b" }] });
+
+    const [card] = buildRoster(roster(row));
+    expect(card!.probe?.line).toBe("profile not added as a source");
+    expect(card!.probe?.trail).toBe("EXAMPLE-MAIN — C:\\Users\\a\\.codex-b: add it in Settings › Advanced configuration");
+    expect(card!.probe?.detail).toContain("no new sign-in is needed");
+  });
+
   it("keeps a percent that the index carries on its own, even with every probe dead", () => {
     const now = Date.now();
     const row = account([]);

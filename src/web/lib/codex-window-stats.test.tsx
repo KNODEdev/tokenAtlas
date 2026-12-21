@@ -10,10 +10,11 @@ import type { ScreenProps } from "./screens";
 import { cyclePlanLabel, historyThroughCycle, modelThroughCycle, withWindowTraffic, observationOf, observedRates, windowForecast, comparableStatWindows, usageAtSameTime, trafficRangeOf, windowRates } from "./codex-window-stats";
 import { CodexWindowStats } from "../components/CodexWindowStats";
 import { WindowStatusCard } from "../components/WindowStatusCard";
+import { LimitShareProvider } from "../components/LimitShare";
 import type { WindowInsight } from "./window-insights";
 import { windowTrafficSummary, windowTrafficUnindexed, medianDailyTraffic } from "./codex-window-stats";
 import { api } from "./api";
-import { installTestDom } from "./test-dom-harness";
+import { findByAttribute, flushUntil, installTestDom } from "./test-dom-harness";
 
 const hour = 3_600_000;
 const start = Date.parse("2026-09-01T00:00:00Z");
@@ -294,6 +295,55 @@ describe("descriptive averages for closed windows", () => {
 });
 
 describe("window status block", () => {
+  it("plots the personal course against the full limit only on the matching Overview window", async () => {
+    const dom = installTestDom(), root = createRoot(dom.host as unknown as Element);
+    const c = cycle({ is_active: false, status: "closed" });
+    const from = c.raw.window_start_iso!, reset = c.raw.resets_at_iso!, through = c.raw.end_ts;
+    const sample = { id: "selected", start: from, end: reset, reset, through, plan: "tier", used: 60, local: 125, incomplete: false };
+    const readings = spyOn(api, "limitShareCourse").mockResolvedValue({ ...sample,
+      course: [[start + hour, 0], [start + 8 * hour, 75], [start + 34 * hour, 75], [Date.parse(through), 125]] });
+    const read = spyOn(api, "limitShares").mockResolvedValue({
+      revision: "fixture", machine: "desktop", machines: ["desktop"],
+      rules: [{ account: "codex1", provider: "codex", reference: "ref" }],
+      meters: [{ account: "codex1", provider: "codex", counter: "weekly", minutes: 10080,
+        references: [{ plan: "tier", full: 1000, points: 100, from, through, incomplete: false }],
+        recent: [sample] }],
+    });
+    const show = async (account: string, usedPercent = 60) => act(async () => root.render(
+      <LimitShareProvider cards={[]}>
+        <WindowStatusCard cycle={{ ...c, usedPercent }} insights={[]} account={account} totals={null} loading={false}
+          error={null} remainingTokens={null} dailyMedian={null} ownershipGap={null} />
+      </LimitShareProvider>));
+    const chart = () => findByAttribute(dom.host, "class", "window-share-chart mono");
+    const line = () => findByAttribute(dom.host, "data-window-share-line", "");
+    try {
+      await show("codex1");
+      await flushUntil(() => !!line());
+      const bar = findByAttribute(chart()!, "class", "limit-share-track")!;
+      expect(bar.children.map(child => child.style.width)).toEqual(["12.5%", "47.5%", "40%"]);
+      expect(readings.mock.calls[0]![0]).toEqual({ provider: "codex", account: "codex1", counter: "weekly", course: sample.id });
+      const points = line()!.getAttribute("points")!.split(" ").map(p => p.split(",").map(Number));
+      expect(points).toHaveLength(4);
+      expect(points.map(p => p[1])).toEqual([244, 228.7, 228.7, 218.5]);
+      expect(points[2]![0]).toBeGreaterThan(points[1]![0]!);
+      expect(dom.host.textContent).toContain("Whole account");
+      expect(dom.host.textContent).toContain("Mine ≈ 7.5%");
+      expect(findByAttribute(dom.host, "data-window-share-point", "")).toBeNull();
+      await show("codex1", 65);
+      expect(line()).toBeNull();
+      expect(chart()).toBeNull();
+      await show("codex2");
+      expect(line()).toBeNull();
+      expect(chart()).toBeNull();
+      expect(readings).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      readings.mockRestore();
+      read.mockRestore();
+      dom.restore();
+    }
+  });
+
   it("shows both forecasts' state, the counters and unassigned samples without repeating tiles", () => {
     const c = cycle();
     const insight = {

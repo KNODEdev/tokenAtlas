@@ -238,6 +238,9 @@ export function summarizeSpan<Event extends MeterEvent>(shell: CodexComparisonWi
   });
 
   const readings: WindowReadingSums[] = [];
+  // A single source already has a running total. For several sources keep their changes separately.
+  const sourceIndex = shell.sources.length > 1 ? new Map(shell.sources.map((row, i) => [row.name, i])) : null;
+  const sourceTotals = new Map<number, number>();
   const running = emptyRunning(), seenHomes = new Set<string>(), seenModels = new Set<string | null>(), seenDays = new Set<string>();
   const products = emptyProductTotals();
   const copies = claude ? claude.copies.map(copy => ({ ...copy, time: Date.parse(copy.ts) }))
@@ -250,8 +253,17 @@ export function summarizeSpan<Event extends MeterEvent>(shell: CodexComparisonWi
     const at = Date.parse(reading.ts), homes: string[] = [], models: Array<string | null> = [];
     const spend = new Map<string, ModelSpend>(), newDays: string[] = [];
     const measuredModels = new Map<string | null, ModelCapacityUsage>();
+    const changed = sourceIndex ? new Map<number, number>() : null;
     for (; next < counted.length && counted[next]!.time <= at; next++) {
-      const { event, item, time } = counted[next]!;
+      const { event, item, time, paired } = counted[next]!;
+      if (sourceIndex && changed && paired) {
+        const index = sourceIndex.get(event.home ?? "nieznane źródło");
+        if (index !== undefined) {
+          const value = (sourceTotals.get(index) ?? 0) + (item.api_normalized ?? item.api_standard);
+          sourceTotals.set(index, value);
+          changed.set(index, value);
+        }
+      }
       const measured = measuredModels.get(event.model) ?? { model: event.model, events: 0, tokens: 0, api_usd: 0,
         unpriced_events: 0, unknown_mode_tokens: 0, fast_tokens: 0 };
       measured.events += item.events; measured.tokens += item.tokens; measured.api_usd += item.api_standard;
@@ -271,6 +283,7 @@ export function summarizeSpan<Event extends MeterEvent>(shell: CodexComparisonWi
       if (copies[nextCopy]!.conflict) products.conflicting_usage_identities++;
     }
     readings.push({ ts: reading.ts, usage: { ...running }, homes, models,
+      ...(changed?.size ? { source_totals: [...changed] } : {}),
       ...(claude ? { spend: spendList(spend), days: newDays, products: { ...products } } : {}) });
     modelReadings.push({ ts: reading.ts, percent: reading.percent, models: [...measuredModels.values()] });
   }

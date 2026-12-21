@@ -1,4 +1,5 @@
 import { ChartExport } from "./ChartExport";
+import { estimatedPercent, ShareBar, useShareCourse, useWindowShare, WindowShareChart, type ShareView } from "./LimitShare";
 import { Children, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { CycleBreakdownResponse } from "../lib/api";
 import type { CycleView } from "../lib/cycle";
@@ -45,8 +46,8 @@ export function Track({ fill, tick, color = "var(--accent)", height = 6, title, 
   return (
     <div title={title} style={{ position: "relative", height, boxSizing: "border-box", border: "1px solid var(--line)", borderRadius: "var(--r-bar)", background: "var(--sunk)", marginTop: "var(--s-4)" }}>
       {fill != null && <div style={{ position: "absolute", inset: "0 auto 0 0", width: `${clamp(fill)}%`, borderRadius: "inherit", background: color }} />}
-      {tick != null && <div style={{ position: "absolute", top: -4, bottom: -4, width: 2, left: `${clamp(tick)}%`, background: "var(--text)" }} />}
       {children}
+      {tick != null && <div style={{ position: "absolute", top: -4, bottom: -4, width: 2, left: `${clamp(tick)}%`, background: "var(--text)" }} />}
     </div>
   );
 }
@@ -110,8 +111,9 @@ export interface ChartUnits {
  * has them, tokens per day. `reading` is the newest percentage on the window's time axis.
  * With `units` the chart also switches to tokens, API dollars and credits (window-units.ts).
  */
-export function WindowChart({ startMs, spanMs, endMs, active, insight, reading, linearEnd, exhaustionIso, tokensByDay, units, control }: {
+export function WindowChart({ startMs, spanMs, endMs, active, insight, reading, linearEnd, exhaustionIso, tokensByDay, units, control, personalShare }: {
   startMs: number; spanMs: number; endMs: number; active: boolean; insight: WindowInsight | null;
+  personalShare?: ShareView | null;
   reading: CoursePoint; linearEnd: number | null; exhaustionIso: string | null;
   /** null: the vendor's index has no daily traffic, so no bars are drawn. */
   tokensByDay: Map<string, number> | null;
@@ -160,6 +162,12 @@ export function WindowChart({ startMs, spanMs, endMs, active, insight, reading, 
   const actual: CoursePoint[] = percent ? meter : series?.course?.length ? series.course : [{ t: 0, pct: 0 }];
   const courses = activeCourses(actual, insight?.current.activity, startMs, spanMs);
   const last = actual.at(-1) ?? reading;
+  const local = useShareCourse(percent ? personalShare : null);
+  const personalCourses = activeCourses(local.filter(p => p.ms >= startMs && p.ms <= endMs)
+    .map(p => ({ t: at(p.ms), pct: p.pct })), insight?.current.activity, startMs, spanMs).filter(path => path.length > 1);
+  const personal = personalCourses.at(-1)?.at(-1);
+  const personalHint = personal && t("This computer’s priced usage is converted using the reference account. The estimate can temporarily exceed the provider’s reading.",
+    "Wycenione użycie tego komputera przeliczamy według konta referencyjnego. Szacunek może chwilowo przekraczać odczyt dostawcy.");
 
   // Forecasts are the meter's. The current pace also reads in a unit while the limit there is the estimate
   // (value so far ÷ meter percent), whose percent space is the meter's; the typical forecast stays "%" only.
@@ -296,6 +304,22 @@ export function WindowChart({ startMs, spanMs, endMs, active, insight, reading, 
           <line x1={x(nowT)} x2={x(nowT)} y1={14} y2={Y0} stroke="var(--muted)" strokeDasharray="3 4" />
           <text x={x(nowT)} y={10} textAnchor="middle" fontSize={10} fill="var(--muted)">{t("now", "teraz")}</text>
         </>}
+        {personal && personalShare && <g data-window-share-course="">
+          <title>{personalShare.title + "\n" + personalHint}</title>
+          {personalCourses.map((course, index) => <g key={index}>
+            <polyline data-window-share-line="" points={points(course)} fill="none" stroke="var(--ok)"
+              strokeWidth={2.25} strokeLinejoin="round" strokeLinecap="round" />
+            {course.map(p => {
+              const time = Math.round(startMs + p.t / 100 * spanMs);
+              return <circle key={p.t} cx={x(p.t)} cy={y(p.pct)} r={5} fill="transparent">
+                <title>{dayLabel.format(time)} {clock.format(time)} · {t("Mine", "Moje")} {estimatedPercent(p.pct, locale)}</title>
+              </circle>;
+            })}
+          </g>)}
+          {personal.pct === personalShare.split?.mine && <text x={x(personal.t) + (personal.t > 65 ? -10 : 10)} textAnchor={personal.t > 65 ? "end" : "start"}
+            y={y(personal.pct) + (y(personal.pct) - y(last.pct) < 28 ? -8 : 4)} fontSize={11} fontWeight={600}
+            fill="var(--ok)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">{personalShare.text}</text>}
+        </g>}
         <line x1={x(100)} x2={x(100)} y1={14} y2={floor} stroke="var(--line2)" />
         {/* The window's end reads on the day axis, under its line. */}
         <text x={x(100)} y={axisY} textAnchor="middle" fontSize={10} fill="var(--muted)">
@@ -334,8 +358,9 @@ export function WindowChart({ startMs, spanMs, endMs, active, insight, reading, 
         })}
       </svg>
       <div style={{ display: "flex", gap: 18, fontSize: "var(--fs-3)", color: "var(--muted)", margin: "var(--s-1) 0 0 44px", flexWrap: "wrap" }}>
-        <Legend line="2px solid var(--accent)">{percent ? t("usage", "zużycie") : mode === "tokens" ? t("tokens, cumulative", "tokeny narastająco")
+        <Legend line="2px solid var(--accent)">{personal ? t("Whole account", "Całe konto") : percent ? t("usage", "zużycie") : mode === "tokens" ? t("tokens, cumulative", "tokeny narastająco")
           : mode === "usd" ? t("API-eq, cumulative", "API-eq narastająco") : t("credits, cumulative", "kredyty narastająco")}</Legend>
+        {personal && <Legend line="2px solid var(--ok)"><span title={personalHint}>{t("Mine", "Moje")} ({t("est.", "szac.")})</span></Legend>}
         {linear && <Legend line="2px dashed var(--crit)">{t("current pace", "obecne tempo")}</Legend>}
         {typical && <Legend line="2px dotted var(--accent)">{t("typical", "typowo")}</Legend>}
         {band.length > 1 && <Legend swatch="var(--accent-soft)">{t("previous windows", "poprzednie okna")}</Legend>}
@@ -466,6 +491,7 @@ export function MachineRow({ shares }: { shares: WindowInsight["current"]["traff
 export interface StatusKpiValues {
   active: boolean;
   usedPercent: number | null;
+  personalShare?: ShareView | null;
   /** The percentage is computed from local traffic, not read from the vendor. */
   usedEstimated?: boolean;
   elapsedPercent: number;
@@ -507,9 +533,12 @@ function StatusKpis({ k }: { k: StatusKpiValues }) {
     <KpiRow columns={4}>
       <Kpi label={t("Used", "Zużyte")} value={usedValue}
         visual={<Track fill={used} tick={active ? k.elapsedPercent : null}
-          title={t("Limit used · mark: elapsed window time", "Zużyty limit · kreska: upłynięty czas okna")} />}
+          title={t("Limit used · mark: elapsed window time", "Zużyty limit · kreska: upłynięty czas okna")}>
+          {k.personalShare?.split && <ShareBar split={k.personalShare.split} />}
+        </Track>}
         caption={used == null ? t("no percentage for this window", "brak procentu dla tego okna")
-          : <>{t("left", "zostało")} {approx}{pct(Math.max(0, 100 - used))}{k.leftNote ? ` ≈ ${k.leftNote}` : ""}</>} />
+          : <>{t("left", "zostało")} {approx}{pct(Math.max(0, 100 - used))}{k.leftNote ? ` ≈ ${k.leftNote}` : ""}
+            {k.personalShare && !k.personalShare.split && <span title={k.personalShare.title}> · {k.personalShare.text}</span>}</>} />
       <Kpi label={active ? t("Until reset", "Do resetu") : t("Window length", "Długość okna")}
         value={active ? duration(k.remainingHours) : duration(k.elapsedHours)}
         visual={<Track fill={active ? k.elapsedPercent : 100} color="var(--line2)" />}
@@ -589,7 +618,10 @@ export function StatusFrame({ title, meta, startIso, endIso, read, updating = fa
       {strip}
       <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 380px", gap: 22, marginTop: "var(--s-6)" }}>
         <div style={{ display: "grid", gridTemplateRows: "auto 1fr", rowGap: "var(--s-7)", minWidth: 0 }}>
-          <StatusKpis k={kpis} />
+          <div>
+            <StatusKpis k={kpis} />
+            {kpis.personalShare?.split && <WindowShareChart view={kpis.personalShare} />}
+          </div>
           {chart}
         </div>
         <aside style={{ display: "flex", flexDirection: "column", gap: "var(--s-8)", borderLeft: "var(--rule)", paddingLeft: 22 }}>{aside}</aside>
@@ -618,6 +650,10 @@ export function WindowStatusCard({ cycle, insights, account, totals, loading, er
 }) {
   const { t, locale } = useI18n();
   const active = cycle.isActive;
+  const personalShare = useWindowShare(cycle.raw.limit_id && cycle.raw.limit_id !== "codex" ? null : {
+    account, provider: "codex", minutes: cycle.windowHours * 60, reset: cycle.resetIso,
+    start: active ? null : cycle.raw.window_start_iso ?? cycle.startIso,
+  }, cycle.usedPercent);
   const updating = useTrafficUpdating("codex");
   const insight = insights.find((i) => i.current.windowKey === String(cycle.index) && !i.isSublimit) ?? null;
   const observation = observationOf(cycle);
@@ -669,6 +705,7 @@ export function WindowStatusCard({ cycle, insights, account, totals, loading, er
       strip={<CreditStrip view={creditStripView(accountCredit?.account ?? null)} />}
       kpis={{
         active, usedPercent: cycle.usedPercent, elapsedPercent: cycle.elapsedPercent,
+        personalShare,
         leftNote: remainingTokens != null ? compact(remainingTokens) : null,
         remainingHours: cycle.remainingHours, elapsedHours: cycle.elapsedHours,
         resetIso: cycle.resetIso, endedIso: cycle.raw.work_to_ts,
@@ -677,7 +714,7 @@ export function WindowStatusCard({ cycle, insights, account, totals, loading, er
         pace: forecast.pace, perHour: forecast.perHour, remainingPerHour: forecast.remainingPerHour,
         creditShare: funded && windowTokens ? funded.tokens / windowTokens * 100 : null,
       }}
-      chart={chartOverride ?? <WindowChart control={chartControl} startMs={startMs} spanMs={spanMs} active={active} insight={insight}
+      chart={chartOverride ?? <WindowChart control={chartControl} personalShare={personalShare} startMs={startMs} spanMs={spanMs} active={active} insight={insight}
         endMs={active ? Date.parse(cycle.resetIso ?? cycle.endIso) : startMs + spanMs}
         reading={{ t: forecast.elapsedPercent, pct: observation.percent }}
         linearEnd={forecast.projected} exhaustionIso={forecast.exhaustionIso}

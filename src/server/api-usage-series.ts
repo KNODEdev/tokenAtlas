@@ -11,6 +11,7 @@ import { ProbeAccountIndexUnavailable } from "./current/probe-account-reader";
 import { preparingDataResponse, preparingRows } from "./preparing-response";
 import { codexCycles, codexCycleCharts, codexCycleStats } from "./codex-cycle-series";
 import { resolveIndexedHomes } from "./account-scope";
+import { providerOfSubscription } from "./report-subscriptions";
 import { windowCreditPools } from "./api-window-rail";
 import { machineForActivitySource } from "./account-identity";
 import { round2 } from "./api-report-values";
@@ -80,8 +81,7 @@ export function handleUsageSeries(ctx: AppContext, url: URL): Response {
   const { since, until } = dateParams;
   const accountParam = url.searchParams.get("account") || "codex1";
   const declared = ctx.subIdToHomes.get(accountParam.toLowerCase()) || [];
-  const discovered = ctx.codexDiscovery?.accounts.some(a => a.id.toLowerCase() === accountParam.toLowerCase());
-  if (declared.length === 0 && !discovered) {
+  if (declared.length === 0 && providerOfSubscription(ctx, accountParam) !== "codex") {
     return Response.json({ error: `unknown account: ${accountParam}` }, { status: 400 });
   }
   const windowParam = url.searchParams.get("window") || "10080";
