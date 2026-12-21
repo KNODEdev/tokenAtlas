@@ -35,9 +35,11 @@ export async function prepareMetricPreview(context: AppContext, database: string
     if (step === 199) throw new Error("Synthetic capacity projection did not settle");
   }
   const base = { provider: "codex", appCommit: "synthetic-preview", reconstruction: true };
+  const lastDay = Date.parse("2026-10-31T00:00:00.000Z");
+  const reportDays = Array.from({ length: 45 }, (_, day) => new Date(lastDay - (44 - day) * 86_400_000).toISOString())
+    .filter(day => day !== "2026-10-18T00:00:00.000Z");
   for (const sub of subscriptions) {
-    await captureMetricReport(ctx, { ...base, account: sub.id, asOf: "2026-10-30T00:00:00.000Z" });
-    await captureMetricReport(ctx, { ...base, account: sub.id, asOf: "2026-10-31T00:00:00.000Z" });
+    for (const asOf of reportDays) await captureMetricReport(ctx, { ...base, account: sub.id, asOf });
   }
   // Emulate a corrected prepared timing observation, without changing any installed source.
   ctx.sqlite.query("UPDATE model_speed_hours SET timed_long_ms=timed_long_ms+1000,timed_ms=timed_ms+1000 WHERE provider='codex' AND hour=?")

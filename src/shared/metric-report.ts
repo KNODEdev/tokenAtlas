@@ -70,10 +70,39 @@ export interface MetricReport {
   evidenceHash: string;
   contentHash: string;
 }
+export type MetricHistoryView = "original" | "latest";
+export type MetricHistoryBreak =
+  | "gap"
+  | "missing"
+  | "quality"
+  | "dataset"
+  | "method"
+  | "unit"
+  | "cohort"
+  | "window"
+  | "price"
+  | "rate_card"
+  | "model_mix"
+  | "accounts"
+  | "unknown";
+export interface MetricHistoryPoint {
+  reportId: string;
+  connectFrom: string | null;
+  breakReasons: MetricHistoryBreak[];
+}
+export interface MetricHistory {
+  version: 1;
+  series: Array<{
+    metric: MetricName;
+    original: MetricHistoryPoint[];
+    latest: MetricHistoryPoint[];
+  }>;
+}
 export interface MetricReportList {
   reports: MetricReport[];
   latest: string | null;
   publications?: MetricPublication[];
+  history?: MetricHistory;
 }
 export interface MetricReportResponse {
   report: MetricReport | null;

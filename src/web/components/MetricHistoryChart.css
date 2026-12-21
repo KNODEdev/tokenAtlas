@@ -1,0 +1,7 @@
+.metric-history-controls { display: flex; flex-wrap: wrap; gap: var(--s-4) var(--s-8); margin-top: var(--s-4); }
+.metric-history-caption { margin: var(--s-4) 0; color: var(--muted); font-size: var(--fs-3); }
+.metric-history-chart svg { display: block; width: 100%; font: var(--fs-3) var(--font-figure); }
+.metric-history-chart svg text { fill: var(--muted); }
+.metric-history-point { cursor: pointer; }
+.metric-history-ring { visibility: hidden; }
+.metric-history-point:is(:hover, :focus-visible, [aria-pressed="true"]) .metric-history-ring { visibility: visible; }

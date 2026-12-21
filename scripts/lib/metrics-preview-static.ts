@@ -20,7 +20,7 @@ export function previewStaticFile(root: string, pathname: string): string | null
   } catch { return null; }
 }
 
-export function startMetricsStaticPreview(directory: string, variant: "candidate" | "baseline") {
+export function startMetricsStaticPreview(directory: string, variant: "candidate" | "baseline", comparisonLabel?: string) {
   const root = fs.realpathSync(directory);
   if (!previewStaticFile(root, "/")) throw new Error("Compiled website index.html is missing");
   const fetch = async (request: Request) => {
@@ -32,7 +32,8 @@ export function startMetricsStaticPreview(directory: string, variant: "candidate
     const headers = { "Cache-Control": "no-store", "X-TokenAtlas-Preview": variant,
       "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'" };
     if (file.endsWith(".html")) {
-      const label = variant === "candidate" ? "STATYSTYKI · podgląd · nowe raporty: dane testowe" : "MASTER 4609695 · dotychczasowa strona";
+      const label = (comparisonLabel ?? (variant === "candidate" ? "STATYSTYKI · podgląd · nowe raporty: dane testowe" : "MASTER 4609695 · dotychczasowa strona"))
+        .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
       const banner = `<aside aria-label="Website comparison" style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;background:#332c20;color:#fff6df;padding:3px 10px;font:11px sans-serif;border-radius:4px 4px 0 0">${label}</aside>`;
       const html = fs.readFileSync(file, "utf8").replace("</body>", `${banner}</body>`);
       return new Response(request.method === "HEAD" ? null : html, { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });

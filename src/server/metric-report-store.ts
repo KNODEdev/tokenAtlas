@@ -3,7 +3,12 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { databaseLocalStateRoot } from "../db/location";
 import {
+  buildMetricHistory,
+  type MetricHistoryContexts,
+} from "../shared/metric-report-history";
+import {
   evaluateMetricEvidence,
+  evaluateMetricEvidenceWithContexts,
   type MetricReportEvidence,
 } from "../shared/metric-report-method";
 import {
@@ -37,6 +42,8 @@ interface Index {
     revision: number;
     evidenceHash: string;
     methodVersion: string;
+    // Fingerprints prepared from this entry's frozen evidence. Older entries lack them.
+    historyContexts?: MetricHistoryContexts;
   }>;
   publications: MetricPublication[];
 }
@@ -173,14 +180,21 @@ export function listMetricReports(
         );
       })
       .map(([, id]) => id);
+  const contexts = new Map<string, MetricHistoryContexts>();
   const reports = idx.entries
     .filter((e) => keys.includes(e.datasetId))
     .sort((a, b) => b.asOf.localeCompare(a.asOf) || b.revision - a.revision)
-    .map((e) => readMetricReport(database, e.reportId)!)
-    .filter(Boolean);
+    .flatMap((entry) => {
+      const report = readMetricReport(database, entry.reportId);
+      if (!report) return [];
+      if (entry.historyContexts && entry.evidenceHash === report.evidenceHash)
+        contexts.set(report.reportId, entry.historyContexts);
+      return [report];
+    });
   return {
     reports,
     latest: reports[0]?.reportId ?? null,
+    history: buildMetricHistory(reports, contexts),
     publications: idx.publications.filter((p) =>
       reports.some((r) => r.reportId === p.reportId),
     ),
@@ -220,7 +234,15 @@ function storeMetricReportUnlocked(
     previous.methodVersion === METRIC_REPORT_METHOD
   )
     return readMetricReport(database, previous.reportId)!;
-  const metrics = evaluateMetricEvidence(input.evidence);
+  const { metrics, contexts } = evaluateMetricEvidenceWithContexts(
+    input.evidence,
+  );
+  const historyContexts: MetricHistoryContexts = {};
+  for (const name of ["capacity", "throughput", "ttft"] as const) {
+    const context = contexts[name];
+    if (context && !/^(?:unknown|mixed|mixed_or_unknown)(?:$|:)/.test(context))
+      historyContexts[name] = metricHash(["history-context-v1", context]);
+  }
   // Incomplete preparation never displaces a completed edition.
   if (metrics.some((m) => m.preparation === "preparing"))
     throw new Error("Metric dependencies preparing");
@@ -282,6 +304,7 @@ function storeMetricReportUnlocked(
     revision: report.revision,
     evidenceHash,
     methodVersion: report.methodVersion,
+    historyContexts,
   });
   atomic(path.join(root, "index.json"), idx);
   bumpMetricPublication(database);
@@ -437,6 +460,7 @@ export function exportMetricPackage(
     datasetLabel: "author measurements",
     reports: list.reports.map(publicMetricReport),
     latest: list.latest,
+    history: list.history,
     publications: list.publications.map((p) => ({
       reportId: p.reportId,
       publishedAt: p.publishedAt,

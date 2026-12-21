@@ -3,6 +3,7 @@ import {
   METRIC_REPORT_METHOD,
   metricPeriods,
   type MetricCohort,
+  type MetricName,
   type MetricReport,
   type MetricResult,
 } from "./metric-report";
@@ -51,6 +52,13 @@ const median = (a: number[]) => {
 export function evaluateMetricEvidence(
   e: MetricReportEvidence,
 ): MetricResult[] {
+  return evaluateMetricEvidenceWithContexts(e).metrics;
+}
+
+export function evaluateMetricEvidenceWithContexts(e: MetricReportEvidence): {
+  metrics: MetricResult[];
+  contexts: Record<MetricName, string | null>;
+} {
   if (e.methodVersion !== METRIC_REPORT_METHOD || e.version !== 1)
     throw new Error("Unsupported frozen method");
   const periods = metricPeriods(e.asOf);
@@ -151,6 +159,8 @@ export function evaluateMetricEvidence(
       coverage: candidates.length ? valid.length / candidates.length : null,
       lower: valid.some((w) => w.lowerBound),
       contexts: [...contexts].sort().join("|"),
+      singleContext:
+        contexts.size === 1 ? (contexts.values().next().value ?? null) : null,
       price: priceCandidate?.priceVersion ?? null,
       reasons: [...new Set(candidates.flatMap((w) => w.reasons))].concat(
         contexts.size > 1 ? ["mixed_price_plan_promotion_or_model_mix"] : [],
@@ -266,7 +276,14 @@ export function evaluateMetricEvidence(
       metric.change = (metric.value / metric.previous - 1) * 100;
     else metric.comparable = false;
   }
-  return [capacity, speed, ttft];
+  return {
+    metrics: [capacity, speed, ttft],
+    contexts: {
+      capacity: a.singleContext,
+      throughput: now.context,
+      ttft: now.ttftContext ?? null,
+    },
+  };
 }
 
 export function selectMetricSpeedCohort<

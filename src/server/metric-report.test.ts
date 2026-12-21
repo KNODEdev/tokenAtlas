@@ -343,3 +343,66 @@ test("an undated catalog price remains metadata and cannot qualify historical ca
     kind: "catalog",
   });
 });
+
+test("history breaks on changed frozen contexts even when adjacent reports compare internally", () =>
+  fixture((db) => {
+    const editions = [
+      { day: "01", capacity: "counter-a", speed: "plan-a", ttft: "ttft-a" },
+      { day: "02", capacity: "counter-a", speed: "plan-a", ttft: "ttft-a" },
+      { day: "03", capacity: "counter-b", speed: "plan-b", ttft: "ttft-a" },
+      { day: "04", capacity: "counter-b", speed: "plan-b", ttft: "ttft-b" },
+    ].map((terms, index) => {
+      const evidence = syntheticMetricEvidence(
+        `2026-11-${terms.day}T00:00:00.000Z`,
+      );
+      for (const window of evidence.capacity) {
+        window.context = terms.capacity;
+        window.modelMix = [{ model: evidence.cohort.model!, tokens: 100 }];
+      }
+      for (const period of Object.values(evidence.speed)) {
+        period.context = terms.speed;
+        period.ttftContext = terms.ttft;
+        period.longOut *= index + 1;
+      }
+      const report = storeMetricReport(db, { scope, evidence });
+      expect(
+        report.metrics.every(
+          (metric) => metric.quality === "ready" && metric.comparable,
+        ),
+      ).toBe(true);
+      return report;
+    });
+    const history = listMetricReports(db, scope).history;
+    expect(exportMetricPackage(db, scope).history).toEqual(history);
+    for (const series of history.series) {
+      const change = series.metric === "ttft" ? 3 : 2;
+      expect(series.latest[1]!.connectFrom).toBe(editions[0]!.reportId);
+      expect(series.latest[change]!.connectFrom).toBeNull();
+      expect(series.latest[change]!.breakReasons).toEqual(["cohort"]);
+      const stable = series.metric === "ttft" ? 2 : 3;
+      expect(series.latest[stable]!.connectFrom).toBe(
+        editions[stable - 1]!.reportId,
+      );
+    }
+
+    const indexPath = path.join(metricReportRoot(db), "index.json");
+    const index = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+    const legacyId = editions[1]!.reportId;
+    delete index.entries.find(
+      (entry: { reportId: string }) => entry.reportId === legacyId,
+    ).historyContexts;
+    fs.writeFileSync(indexPath, JSON.stringify(index));
+    for (const series of listMetricReports(db, scope).history.series) {
+      expect(series.latest[1]).toEqual({
+        reportId: legacyId,
+        connectFrom: null,
+        breakReasons: ["unknown"],
+      });
+      expect(series.latest[2]!.connectFrom).toBeNull();
+      expect(series.latest[2]!.breakReasons).toContain("unknown");
+    }
+    for (const report of editions) {
+      expect(readMetricReport(db, report.reportId)).toEqual(report);
+      verifyMetricReport(db, report.reportId);
+    }
+  }));
