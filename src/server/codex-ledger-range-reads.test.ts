@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { readCodexLedgerGroups, type LedgerRange, type LedgerStoredGroup } from "../db/codex-price-ledger";
+import { readCodexLedgerGroups, readCodexLedgerSources, type LedgerRange, type LedgerStoredGroup } from "../db/codex-price-ledger";
 import { codexLedgerCompatibilityDays, codexLedgerReadContext, readCodexLedgerOwnedSeries } from "../db/codex-ledger-adapters";
 import { loadAccountResolver } from "./account-resolver";
 import type { CODEX_LEDGER_VARIANTS } from "../db/codex-price-ledger-read";
@@ -35,6 +35,46 @@ function expectRangesMatchCalls(db: ReturnType<typeof codexCallsScene>["db"]) {
 test("instant ranges read from hour sums and cut edges equal the same ranges read from the calls", () => {
   const { db } = codexCallsScene();
   expectRangesMatchCalls(db);
+});
+
+/**
+ * A slice of under two hours (a range's cut hours, or a range with no whole hour) reads its calls through the time
+ * index, also when a source filter selects many dimensions: unhinted, the planner probes the dimension index once per
+ * selected dimension. A read the sums cannot answer over a long range keeps the planner's choice.
+ */
+test("short instant slices read their calls through the time index and equal the unhinted read", () => {
+  const { db } = codexCallsScene();
+  const sources = readCodexLedgerSources(db, () => true);
+  expect(sources.length).toBeGreaterThan(1);
+  const statements: string[] = [], query = db.query.bind(db);
+  db.query = ((sql: string) => { statements.push(sql); return query(sql); }) as typeof db.query;
+  const eventAccess = (range: LedgerRange) => {
+    statements.length = 0;
+    readCodexLedgerGroups(db, range);
+    const sql = statements.find(text => text.includes("FROM codex_price_ledger_events e"));
+    if (!sql) return [];
+    const plan = query(`EXPLAIN QUERY PLAN ${sql}`).all(...Array<null>(sql.split("?").length - 1).fill(null)) as { detail: string }[];
+    return plan.map(row => row.detail).filter(detail => /^(SEARCH|SCAN) e\b/.test(detail));
+  };
+  const sliced: LedgerRange[] = [
+    { fromMs: at("2026-09-11T10:15:00Z"), toMs: at("2026-09-11T10:45:00Z") },
+    { fromMs: at("2026-09-11T10:59:00Z"), toMs: at("2026-09-11T11:01:00Z"), endInclusive: true },
+    { fromMs: at("2026-09-10T23:17:41.250Z"), toMs: at("2026-09-12T17:42:05.500Z") },
+  ];
+  for (const range of sliced) for (const grain of ["day", "hour"] as const) for (const filter of [{}, { sources }, { sources: sources.slice(0, 1) }]) {
+    const access = eventAccess({ ...range, ...filter, grain });
+    expect(access.length).toBeGreaterThan(0);
+    for (const detail of access) expect(detail).toStartWith("SEARCH e USING INDEX codex_price_ledger_events_time (instant_ms>? AND instant_ms<?)");
+    // The reference carries a filter the sums do not, so it is read from the calls without the hint.
+    statements.length = 0;
+    const reference = readCodexLedgerGroups(db, { ...range, ...filter, grain, instantValidity: "valid" });
+    expect(statements.some(text => text.includes("INDEXED BY codex_price_ledger_events_time"))).toBe(false);
+    expect(sorted(readCodexLedgerGroups(db, { ...range, ...filter, grain }))).toEqual(sorted(reference));
+  }
+  // An open end can cover the whole history: no forced index.
+  statements.length = 0;
+  readCodexLedgerGroups(db, { fromMs: at("2026-09-11T10:15:00Z") });
+  expect(statements.some(text => text.includes("INDEXED BY codex_price_ledger_events_time"))).toBe(false);
 });
 
 test("after a late and a corrected call the hour sums still equal the calls", () => {

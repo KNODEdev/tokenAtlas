@@ -198,8 +198,9 @@ export function readFamilyAnswer(db: Database, route: string, family: string): W
   return row ? answerOf(row) : null;
 }
 
-/** Current: same configuration, not folded dirty, not expired and no newer overlapping mark. */
-export function windowAnswerIsCurrent(db: Database, answer: WindowAnswer, configuration: string, nowMs = Date.now()): boolean {
+/** Current: same configuration, not folded dirty, not expired and no newer overlapping mark. The body is not needed. */
+export function windowAnswerIsCurrent(db: Database, answer: Pick<WindowAnswer, "configuration" | "dirty" | "expiresAt" | "scope" | "checked">,
+  configuration: string, nowMs = Date.now()): boolean {
   return answer.configuration === configuration && !answer.dirty && (answer.expiresAt === null || nowMs < answer.expiresAt)
     && !windowAnswerMarkedSince(db, answer.scope, answer.checked);
 }

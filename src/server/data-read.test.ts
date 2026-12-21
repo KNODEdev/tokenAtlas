@@ -3,7 +3,9 @@ import { Database } from "../db/sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createDataRead, currentStoredBody, EXCEPTION_VIEWS, storedAnswerConfiguration } from "./data-read";
+import { configurationReads, createDataRead, currentStoredBody, EXCEPTION_VIEWS, storedAnswerConfiguration } from "./data-read";
+import * as dataViews from "./data-views";
+import * as accountProbes from "./account-probes";
 import { WINDOW_SCREENS } from "./window-screens";
 import { ensureWindowAnswersSchema, markWindowAnswersDirty, storeWindowAnswers } from "../db/window-answers";
 import { DATA_VIEWS, type DataEnvelope } from "./data-views";
@@ -626,6 +628,111 @@ test("prefill computes every screen's default answers one at a time, rails first
     reply(worker, { windows: [] }); await step(); await step(); await step();
     expect(worker.work).toHaveLength(4);
   } finally { await read.close(); close(); }
+});
+
+/**
+ * The HTTP thread checks many stored answers in one run (a prefill step, the refresh of answers read lately). What
+ * their configurations share (the stamp of the whole configuration, the latest readings) is read once for the run, and
+ * a refresh decides from an answer's state without its body. Read per request, they held the thread for a second.
+ */
+const sharedReads = () => {
+  const stamp = spyOn(dataViews, "dataConfigurationStamp"), latest = spyOn(accountProbes, "latestAccountState");
+  return { stamp: () => stamp.mock.calls.length, latest: () => latest.mock.calls.length,
+    reset() { stamp.mockClear(); latest.mockClear(); }, restore() { stamp.mockRestore(); latest.mockRestore(); } };
+};
+
+test("requests checked together share one read of the configuration stamp and of the latest readings, with the same configurations", () => {
+  const { ctx, close } = storedFixture(), counted = sharedReads();
+  const requests = [breakdown("codex1", W1, W2), breakdown("codex1", W2, W3), breakdown("codex2", W1, W2),
+    "http://local/api/subscription-accounting?account=grok-x&since=2026-09-01&until=2026-09-30", "http://local/api/windows?account=grok-x",
+    "http://local/api/usage-series?account=codex1&window=10080", "http://local/api/codex-accounting?account=codex1&since=2026-09-01&until=2026-09-30",
+    "http://local/api/claude-limit-card?account=claude-x&since_ts=2026-09-01T00:00:00.000Z&until_ts=2026-09-08T00:00:00.000Z"].map(text => new URL(text));
+  try {
+    const separate = [storedAnswerConfiguration(ctx), ...requests.map(request => storedAnswerConfiguration(ctx, request))];
+    expect(counted.stamp()).toBeGreaterThan(3);
+    expect(counted.latest()).toBe(3);
+    counted.reset();
+    const reads = configurationReads(ctx);
+    expect([storedAnswerConfiguration(ctx, undefined, reads.latest, reads.shared),
+      ...requests.map(request => storedAnswerConfiguration(ctx, request, reads.latest, reads.shared))]).toEqual(separate);
+    expect([counted.stamp(), counted.latest()]).toEqual([1, 1]);
+    // Nothing is read for requests that need neither part.
+    counted.reset();
+    const unused = configurationReads(ctx);
+    void unused;
+    expect([counted.stamp(), counted.latest()]).toEqual([0, 0]);
+  } finally { counted.restore(); close(); }
+});
+
+test("a prefill step over current answers reads the configuration stamp once, however many requests it checks", async () => {
+  const { ctx, sqlite, close, reply } = storedFixture(), worker = new FakeWorker(), read = reader(worker);
+  (ctx.accounts as { subscriptions: unknown[] }).subscriptions = ["a", "b", "c", "d", "e", "f"].map(name => ({ id: `grok-${name}`, vendor: "grok" }));
+  const step = async () => { read.prefill(ctx); await Bun.sleep(5); };
+  const counted = sharedReads();
+  try {
+    read.prefillReady(true);
+    let answered = 0;
+    for (let turn = 0; turn < 200 && !(read.prefillState().idle && worker.work.length === answered); turn++) {
+      await step();
+      if (worker.work.length > answered) { reply(worker, { windows: [] }); answered++; }
+    }
+    const listed = read.prefillState().listed;
+    expect(listed).toBeGreaterThanOrEqual(12);
+    expect(answered).toBe(listed);
+    publish(read, sqlite);
+    // A mark outside every listed answer starts a new pass that finds all of them current.
+    markWindowAnswersDirty(sqlite, { provider: "codex", account: "someone-else", fromMs: 0, untilMs: 1 });
+    counted.reset();
+    read.prefill(ctx);
+    expect(read.prefillState()).toMatchObject({ listed, checked: listed, computed: 0, idle: true });
+    expect(counted.stamp()).toBe(1);
+    expect(worker.work).toHaveLength(answered);
+    // A mark over one account: its rail is computed under the configuration the step checked it with.
+    markWindowAnswersDirty(sqlite, { provider: "grok", account: "grok-c", fromMs: 0, untilMs: null });
+    counted.reset();
+    read.prefill(ctx);
+    expect(counted.stamp()).toBe(1);
+    await Bun.sleep(5);
+    expect((worker.work.at(-1)!.request as { url: string }).url).toBe("/api/windows?account=grok-c");
+    reply(worker, { windows: [] }); await read.whenIdle();
+    const [stored] = read.takeAnswersToStore();
+    expect(stored!.configuration).toBe(storedAnswerConfiguration(ctx, new URL("http://local/api/windows?account=grok-c")));
+  } finally { counted.restore(); await read.close(); close(); }
+});
+
+test("the refresh of answers read lately decides from their stored state: no body is read and the latest readings once", async () => {
+  const { ctx, sqlite, close, reply } = storedFixture(), worker = new FakeWorker(), read = reader(worker);
+  const requests = [breakdown("codex1", W1, W2), breakdown("codex1", W2, W3), breakdown("codex2", W1, W2)];
+  const counted = sharedReads();
+  try {
+    for (const [index, request] of requests.entries()) {
+      await read(ctx, new Request(request)); await settle();
+      reply(worker, { totals: { calls: index } }); await read.whenIdle();
+    }
+    expect(publish(read, sqlite)).toBe(3);
+    for (const request of requests) expect((await read(ctx, new Request(request))).headers.get("X-Analysis")).toBe("stored");
+    const statements: string[] = [], query = sqlite.query.bind(sqlite);
+    sqlite.query = ((sql: string) => { statements.push(sql.replace(/\s+/g, " ").trim()); return query(sql); }) as typeof sqlite.query;
+    const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
+    try {
+      counted.reset();
+      read.refreshStale();
+      // All three are current: nothing is computed, and no statement selected a body.
+      expect(statements.filter(sql => sql.includes("FROM window_answers")).length).toBe(3);
+      expect(statements.some(sql => /SELECT (a\.)?\* FROM window_answers|\bbody\b/.test(sql))).toBe(false);
+      expect(counted.latest()).toBe(1);
+      await settle();
+      expect(worker.work).toHaveLength(3);
+      // One of them made stale by a mark is computed again, the others stay.
+      markWindowAnswersDirty(sqlite, { provider: "codex", account: "codex2", fromMs: Date.parse(W1), untilMs: Date.parse(W2) });
+      read.refreshStale();
+      await settle();
+      const again = worker.work.slice(3).map(work => (work.request as { url: string }).url);
+      expect(again).toHaveLength(1);
+      expect(again[0]).toStartWith("/api/cycle-breakdown?account=codex2&");
+    } finally { clock.mockRestore(); sqlite.query = query as typeof sqlite.query; }
+    reply(worker, { totals: { calls: 9 } }); await read.whenIdle();
+  } finally { counted.restore(); await read.close(); close(); }
 });
 
 test("another view reads a stored answer only while nothing it read has changed", () => {

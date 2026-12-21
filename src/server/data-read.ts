@@ -52,19 +52,33 @@ const RECENT_MS = 30 * 60_000;
 
 export { preparingDataResponse } from "./preparing-response";
 
-/** The configuration a stored window answer is computed under (rate cards, accounts, projects…). */
-export const storedAnswerConfiguration = (ctx: AppContext, url?: URL, readLatest?: () => ReturnType<typeof import("./account-probes").latestAccountState>) => {
+/**
+ * The configuration a stored window answer is computed under (rate cards, accounts, projects…). `readLatest` and
+ * `readShared` are a caller's single reads of the latest readings and of the shared stamp (`configurationReads`).
+ */
+export const storedAnswerConfiguration = (ctx: AppContext, url?: URL, readLatest?: () => ReturnType<typeof import("./account-probes").latestAccountState>,
+  readShared: () => string = () => dataConfigurationStamp(ctx, false)) => {
   const calibrationView = url && ["/api/subscription-accounting", "/api/claude-limit", "/api/claude-limit-card", "/api/windows"].includes(url.pathname)
     && WINDOW_SCREENS[url.pathname]?.scope(url, ctx)?.provider === "claude";
   const contextView = url && (["/api/usage-series", "/api/cycle-breakdown"].includes(url.pathname)
     || url.pathname === "/api/windows" && WINDOW_SCREENS[url.pathname]?.scope(url, ctx)?.provider === "codex");
   return JSON.stringify([STORED_ANSWER_VERSION,
-    url && WINDOW_SCREENS[url.pathname]?.configuration?.(ctx, url, readLatest) || dataConfigurationStamp(ctx, false),
+    url && WINDOW_SCREENS[url.pathname]?.configuration?.(ctx, url, readLatest) || readShared(),
     ...(contextView ? ["stored-context-price-1"] : []),
     ...(url && ["/api/claude-limit", "/api/claude-limit-card"].includes(url.pathname) ? ["window-model-usage-1"] : []),
     ...(url && contextRequested(url) ? [contextProjectionStamp(ctx.sqlite, url)] : []),
     ...(calibrationView ? [["claude-capacity", CLAUDE_CODE_CAPACITY_ALGORITHM]] : [])]);
 };
+/**
+ * What the configurations of many requests share, read at most once for one run on the HTTP thread that checks them
+ * together (a prefill step, a refresh of the answers read lately). The shared stamp hashes the whole configuration and
+ * reads its files, and the latest readings are one query: about 4 ms each on the measurement machine, which per
+ * request held the thread for a second in every step of 200 checks. Nothing else runs on the thread within a run.
+ */
+export function configurationReads(ctx: AppContext) {
+  let shared: string | undefined, latest: ReturnType<typeof latestAccountState> | undefined;
+  return { shared: () => shared ??= dataConfigurationStamp(ctx, false), latest: () => latest ??= latestAccountState(ctx) };
+}
 /**
  * The stored answer of a window screen request while nothing it read has changed since (no newer mark, the same
  * configuration, no reset or opening of a window it shows), its ages and countdowns presented now; otherwise null.
@@ -377,28 +391,32 @@ export function createDataRead(workerFactory = createDataReadWorker,
     idle: null as string | null, jobs: new Set<string>(), attempted: new Map<string, string>(),
     /** Since when the prefill has been computing, and how many answers, for one line when it goes idle. */
     busySince: null as number | null, total: 0 };
-  const prefillStamp = (ctx: AppContext) => JSON.stringify([windowAnswerMarkSeq(ctx.sqlite), configurationOf(ctx), new Date().toISOString().slice(0, 10)]);
+  const prefillStamp = (ctx: AppContext, reads: ReturnType<typeof configurationReads>) =>
+    JSON.stringify([windowAnswerMarkSeq(ctx.sqlite), configurationOf(ctx, undefined, undefined, reads.shared), new Date().toISOString().slice(0, 10)]);
   /** The stored body of a request: the newest computed one (also before the writer published it), else the stored row. */
   const storedBody = (ctx: AppContext) => (url: URL): unknown => {
     const key = cacheKey(url), answer = prepared.get(key) ?? readWindowAnswer(ctx.sqlite, url.pathname, key);
     return answer && answer.status === 200 ? JSON.parse(answer.body) : null;
   };
-  const prefillNeeded = (ctx: AppContext, item: ReturnType<typeof prefillRequests>[number]): boolean => {
-    const configuration = configurationOf(ctx, item.url);
+  /** The configuration to compute a listed request under when its answer is missing or stale, otherwise null. */
+  const prefillNeeded = (ctx: AppContext, item: ReturnType<typeof prefillRequests>[number], reads: ReturnType<typeof configurationReads>): string | null => {
+    const configuration = configurationOf(ctx, item.url, reads.latest, reads.shared);
     const failure = failures.get(item.key);
-    if (failure && failure.configuration === configuration && !windowAnswerMarkedSince(ctx.sqlite, failure.scope, failure.checked)) return false;
+    if (failure && failure.configuration === configuration && !windowAnswerMarkedSince(ctx.sqlite, failure.scope, failure.checked)) return null;
     const route = item.url.pathname;
     if (item.moving) return !toStore.some(answer => answer.route === route && answer.family === item.scope.family)
-      && !hasFamilyAnswer(ctx.sqlite, route, item.scope.family);
+      && !hasFamilyAnswer(ctx.sqlite, route, item.scope.family) ? configuration : null;
     const state = prepared.get(item.key) ?? readWindowAnswerState(ctx.sqlite, route, item.key);
-    return !state || state.configuration !== configuration || !!state.dirty || windowAnswerMarkedSince(ctx.sqlite, state.scope, state.checked);
+    return !state || state.configuration !== configuration || !!state.dirty || windowAnswerMarkedSince(ctx.sqlite, state.scope, state.checked)
+      ? configuration : null;
   };
   const prefillStep = (ctx: AppContext) => {
     // Only on a worker no request waits for, and on all workers but one (one at a time with a single worker).
     if (!prefill.ready || stopped || prefill.jobs.size >= Math.max(1, poolSize - 1) || queue.length || busy.size >= poolSize
       || !ctx.dbPath || ctx.dbPath === ":memory:") return;
+    const reads = configurationReads(ctx);
     if (prefill.cursor >= prefill.plan.length) {
-      const stamp = prefillStamp(ctx);
+      const stamp = prefillStamp(ctx, reads);
       if (prefill.idle === stamp) return;
       // A new pass over a list derived from the rails as stored now (a pass stores rails the next one reads).
       prefill.plan = prefillRequests(ctx, storedBody(ctx));
@@ -413,7 +431,9 @@ export function createDataRead(workerFactory = createDataReadWorker,
         return;
       }
       prefill.cursor++;
-      if (running.has(item!.key) || prefill.attempted.get(item!.key) === prefill.pass || !prefillNeeded(ctx, item!)) continue;
+      if (running.has(item!.key) || prefill.attempted.get(item!.key) === prefill.pass) continue;
+      const configuration = prefillNeeded(ctx, item!, reads);
+      if (configuration === null) continue;
       const next = item!;
       // Tried once per pass: a register still preparing answers nothing, and a failure is kept until its scope changes.
       prefill.attempted.set(next.key, prefill.pass);
@@ -422,7 +442,7 @@ export function createDataRead(workerFactory = createDataReadWorker,
         prefill.jobs.delete(next.key);
         // The next request right away, after the current turn of the event loop.
         if (!stopped) setTimeout(() => prefillStep(ctx), 0);
-      });
+      }, configuration);
       if (!queued) { prefill.jobs.delete(next.key); continue; }
       prefill.computed++; prefill.total++;
       if (next.order === 0) prefill.railsComputed++;
@@ -541,14 +561,17 @@ export function createDataRead(workerFactory = createDataReadWorker,
     refreshStale(limit = 4) {
       const ctx = lastContext;
       if (!ctx || stopped) return;
-      const now = Date.now();
+      const now = Date.now(), reads = configurationReads(ctx);
       let scheduled = 0;
       for (const [key, entry] of [...recent].reverse()) {
         if (now - entry.at > RECENT_MS) { recent.delete(key); continue; }
         if (scheduled >= limit || running.has(key)) continue;
-        const answer = readWindowAnswer(ctx.sqlite, entry.url.pathname, key);
-        if (!answer || windowAnswerIsCurrent(ctx.sqlite, answer, configurationOf(ctx, entry.url), now)) continue;
-        computeStored(ctx, entry.url, key, entry.scope, true);
+        // Every two seconds for every answer read lately: its state decides, the body (megabytes for a rail) stays compressed.
+        const answer = readWindowAnswerState(ctx.sqlite, entry.url.pathname, key);
+        if (!answer) continue;
+        const configuration = configurationOf(ctx, entry.url, reads.latest, reads.shared);
+        if (windowAnswerIsCurrent(ctx.sqlite, answer, configuration, now)) continue;
+        computeStored(ctx, entry.url, key, entry.scope, true, undefined, configuration);
         scheduled++;
       }
     },
