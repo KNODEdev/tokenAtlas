@@ -107,6 +107,7 @@ export const SINGLE_SOURCE_ALLOWED: Readonly<Record<string, SingleSourceEntry>> 
 
   // Maintenance outside screens.
   "config/archive-location.ts": { reads: 1, sums: 0, kind: "maintenance", reason: "emptiness check before an archive relocation" },
+  "config/onboarding.ts": { reads: 1, sums: 0, kind: "maintenance", reason: "bounded SELECT 1 presence checks distinguish an existing installation from an empty migrated database before consent adoption; no usage quantities are read or summed" },
   "config/archive-relocation-restart-worker.ts": { reads: 4, sums: 4, kind: "maintenance", reason: "row and token checksums verifying a relocation" },
   "doctor.ts": { reads: 2, sums: 0, kind: "maintenance", reason: "CLI table counts" },
   "verify.ts": { reads: 6, sums: 10, kind: "maintenance", reason: "CLI data verification report" },

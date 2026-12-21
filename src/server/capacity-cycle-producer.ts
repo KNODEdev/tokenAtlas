@@ -1,3 +1,4 @@
+import { bumpMetricDependencyDays } from "../db/metric-report-dependencies";
 import type { AppContext } from "./app-context-types";
 import { isCodexWindowMinutes } from "../shared/codex-counters";
 import { analysisHash, withReadSnapshot } from "../db/analysis";
@@ -147,6 +148,7 @@ export function advanceCapacityCycleResults(ctx: AppContext, options: CapacityCy
         .run(scope.provider, scope.account, scope.from_ms, scope.sequence);
       else db.query("UPDATE capacity_cycle_result_dirty SET phase=?,cursor=NULL WHERE provider=? AND account=? AND from_ms=? AND sequence=?")
         .run(scope.phase === "windows" ? "manual" : "delete", scope.provider, scope.account, scope.from_ms, scope.sequence);
+      bumpMetricDependencyDays(db,"capacity_cycle_results",page.flatMap(row=>[row.start_ts,row.end_ts]));
       bumpCapacityCycleResultsClock(db);
     }).immediate();
     discovered += Math.max(1, page.length);
@@ -181,6 +183,7 @@ export function advanceCapacityCycleResults(ctx: AppContext, options: CapacityCy
     db.transaction(() => {
       db.query("UPDATE capacity_cycle_results SET body=?,error=?,preparing=?,dirty=0 WHERE provider=? AND account=? AND counter=? AND window_id=?")
         .run(body, error, preparing, row.provider, row.account, row.counter, row.window_id);
+      bumpMetricDependencyDays(db,"capacity_cycle_results",[row.start_ts,row.end_ts]);
       bumpCapacityCycleResultsClock(db);
     }).immediate();
     processed++;

@@ -161,6 +161,9 @@ export function dataConfigurationStamp(ctx:AppContext,includeClock=true):string 
 
 /** The remaining API surface has an explicit reason to bypass report preparation. */
 export const DIRECT_DATA_ROUTES:Readonly<Record<string,string>>={
+  "/api/onboarding":"local consent and display preferences; no analytical preparation",
+  "/api/metric-report":"immutable local report; no preparation or database scans",
+  "/api/metric-reports":"immutable local report index; no preparation or database scans",
   "/api/cycle-breakdowns":"bounded transport of canonical cycle-breakdown stored answers; no separate report or dependency",
   "/api/subscription-rate":"stored rows (shared subscription capacities); no report preparation",
   '/api/project-plan':'stored rows (canonical daily project traffic and shared subscription capacities); no report preparation',

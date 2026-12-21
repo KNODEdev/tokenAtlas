@@ -26,7 +26,8 @@ export function readModeSpeedHours(db: Database, resolver: AccountResolver, prov
     const execution = provider === "codex" ? codexExecution(row.service_tier, row.effort,
       options.classify ? tier => options.classify!(tier, day) : undefined)
       : { speed: row.speed ?? "unknown", effort: recordedEffort(row.effort) };
-    result.push({ hour: row.hour, model: row.model, ...execution, ...sums });
+    result.push({ hour: row.hour, model: row.model, ...execution, calls: sums.calls,
+      ...Object.fromEntries(TIMED_SUMS.map(key => [key, sums[key]])) as unknown as TimedSums });
   };
   const sumSql = ["calls", ...TIMED_SUMS].map(c => `COALESCE(SUM(${c}),0) ${c}`).join(",");
   for (const row of db.query(`SELECT * FROM model_speed_hours WHERE ${terms.join(" AND ")}`).all(...args) as Hour[]) {

@@ -1,3 +1,4 @@
+import { advanceMetricReports } from "./metric-report-producer";
 import path from "node:path";
 import { cloudProfiles } from "../sync/claude-cloud-sync";
 import { toArchivePhysicalPath } from "../config/paths";
@@ -41,7 +42,7 @@ const backlog = new BacklogProgress(progress);
 db.exec("PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA mmap_size=268435456; PRAGMA temp_store=MEMORY");
 const lease = new WriteLease(db, "background");
 const firstTokenReader = new NativeFirstTokenReader(() => parentPort!.postMessage({ type: "first-token-ready", inFlight: firstTokenReader.running }));
-parentPort!.on("message", (message: { config: CurrentConfig; firstTokenOnly?: boolean; journal?: JournalDeliveryTarget | null; answers?: WindowAnswer[] } | { close: true }) => {
+parentPort!.on("message", async (message: { config: CurrentConfig; firstTokenOnly?: boolean; journal?: JournalDeliveryTarget | null; answers?: WindowAnswer[] } | { close: true }) => {
   if ("close" in message) { void firstTokenReader.close().finally(() => { db.close(); parentPort!.close(); }); return; }
   try {
     if (!accessAllowed(options.dbPath)) {
@@ -62,6 +63,9 @@ parentPort!.on("message", (message: { config: CurrentConfig; firstTokenOnly?: bo
         canReadSource, verifyLocalArchive: accessAllowed(options.dbPath, "localHistory"),
         canRun: () => accessAllowed(options.dbPath), networkPrices: () => accessAllowed(options.dbPath, "prices"), holdsWriter: () => writing && lease.held, progress, backlog });
     } finally { if (lease.held) lease.release(); }
+    if (!message.firstTokenOnly && writing && accessAllowed(options.dbPath)) {
+      try { await advanceMetricReports(options.dbPath, db, message.config, rates); } catch (error) { result.errors["metric-reports"] = error instanceof Error ? error.message : String(error); }
+    }
     result.networkInFlight = fxRatesInFlight(); result.nativeInFlight = firstTokenReader.running;
     if (result.networkInFlight) void settleFxRates().then(() => parentPort!.postMessage({ type: "network-idle" }));
     parentPort!.postMessage(result satisfies AnalysisMaintenanceResult);

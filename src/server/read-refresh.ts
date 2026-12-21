@@ -1,3 +1,4 @@
+import { metricReportPublicationStamp } from "./metric-report-store";
 import { latestAccountState } from "./account-probes";
 import type { AppContext } from "./app-context-types";
 import { dataConfigurationStamp } from "./data-views";
@@ -38,7 +39,13 @@ export function readRefreshCheck(ctx: AppContext, url: URL): ReadRefreshCheck | 
     for (const pathname of distinctPaths) {
       // Only application-relative paths; the registry owns account/provider/range semantics.
       if (!pathname.startsWith("/api/") || pathname.startsWith("//")) continue;
-      const request = new URL(pathname, url.origin), scope = storedScopeOf(ctx, request);
+      const request = new URL(pathname, url.origin);
+      if (request.pathname === "/api/metric-report" || request.pathname === "/api/metric-reports") {
+        dependencies[pathname] = metricReportPublicationStamp(ctx.dbPath);
+        if (!reset) unchanged.push(pathname);
+        continue;
+      }
+      const scope = storedScopeOf(ctx, request);
       if (!scope || !Number.isFinite(scope.fromMs) || scope.untilMs !== null && !Number.isFinite(scope.untilMs)) continue;
       dependencies[pathname] = WINDOW_SCREENS[request.pathname]?.configuration?.(ctx, request, readLatest) ?? "shared";
       if (!reset && (cursor === from || mayOverlap?.(scope) === false || !windowAnswerMarkedSince(ctx.sqlite, scope, from)))

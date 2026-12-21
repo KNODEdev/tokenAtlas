@@ -4,6 +4,16 @@ import { compact, usd } from "../lib/format";
 import { BudgetCard, PaceCard, VersusCard, percentUnit } from "./WindowForecastPanel";
 
 describe("window forecast panel", () => {
+  it("places historical caps on the percentage-point scale in every budget unit", () => {
+    const html = renderToStaticMarkup(<BudgetCard active={false} usedPercent={25} typicalEnd={null} linearEnd={null} units={[
+      { key: "api", label: "API-eq", rate: 4, used: 100, partial: false, cap: 400, format: usd },
+      { key: "tokens", label: "tokens", rate: 1000, used: 25000, partial: false, cap: 100000, format: compact },
+    ]} />);
+    const caps = [...html.matchAll(/title="historical cap" style="[^"]*left:([\d.]+)%/g)].map(match => Number(match[1]));
+    expect(caps).toHaveLength(2);
+    // 100 USD / 25 pp = 4 USD/pp; a 400 USD cap belongs at 100 pp, or 100/104 of the bar.
+    for (const position of caps) expect(position).toBeCloseTo(100 / 104 * 100, 5);
+  });
   it("values every unit from its per-point rate and marks incomplete pricing as a lower bound", () => {
     const html = renderToStaticMarkup(<BudgetCard active usedPercent={32} typicalEnd={88} linearEnd={174} units={[
       percentUnit("%", 32),

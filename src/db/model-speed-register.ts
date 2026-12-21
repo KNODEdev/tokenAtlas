@@ -1,3 +1,4 @@
+import { bumpMetricDependencyDays } from "./metric-report-dependencies";
 import type { Database } from "./sqlite";
 import { LONG_CALL_OUT, TIMED_SUMS, type TimedSums } from "./usage-ledger";
 import { subscriptionAccountingAdapters } from "../server/subscription-accounting-adapters";
@@ -142,6 +143,7 @@ export function advanceModelSpeeds(db: Database, options: { canWrite?(): boolean
       const next = project(db, q.provider, q.event_id, old, rawColumns);
       if (JSON.stringify(old && factColumns.map(c => old[c])) !== JSON.stringify(next && factColumns.map(c => next[c]))) {
         contribute(db, old, -1); contribute(db, next, 1);
+        bumpMetricDependencyDays(db,"model_speed_hours",[old?.ts,next?.ts].filter((at):at is string=>!!at));
         db.query("DELETE FROM model_speed_facts WHERE provider=? AND event_id=?").run(q.provider, q.event_id);
         if (next) db.query(`INSERT INTO model_speed_facts(${factColumns.join(",")}) VALUES (${factColumns.map(() => "?").join(",")})`).run(...factColumns.map(c => next[c]));
         changed.add(q.provider);
