@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readOnboarding, saveOnboarding } from "../config/onboarding";
 import { Database } from "../db/sqlite";
 import { removeTestFixture } from "../test-cleanup";
 import { createCodexSchema, createTestDatabase } from "./test-support";
@@ -31,6 +32,9 @@ function openCodeSource(file: string): void {
 
 function initializeEngineSchema(dbPath: string): void {
   createCodexSchema(dbPath);
+  const state = readOnboarding(dbPath);
+  saveOnboarding(dbPath, { ...state, required: false, confirmedAt: new Date().toISOString(),
+    access: { ...state.access, localHistory: true } });
 }
 
 async function run(dbPath: string, request: Record<string, unknown>, env: Record<string, string>): Promise<SyncRunResult> {

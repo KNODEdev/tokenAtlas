@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { ARCHIVE_ROOT } from "../config/paths";
 import { syncFileRoots } from "../sync/mirror";
-import { readGlmKey } from "../providers/adapters/glm";
+import { glmAuthPath } from "../providers/adapters/glm";
 import { CLOUD_API_ORIGIN } from "../sync/claude-cloud-api";
 import { measureSourceFiles } from "./first-import";
 
@@ -42,9 +42,8 @@ async function measure(): Promise<SourcePreview> {
   }
   const sources = await Promise.all([...byVendor].map(async ([vendor, paths]) => ({ vendor, paths, ...await measureSourceFiles(paths.map(path => ({ path }))) })));
   const readings = sources.flatMap(source => READING_HOSTS[source.vendor] ? [READING_HOSTS[source.vendor]!] : []);
-  let glm = false;
-  try { glm = !!readGlmKey().creds; } catch { glm = false; }
-  if (glm) readings.push({ vendor: "glm", hosts: ["api.z.ai"] });
+  // Only test for a possible destination before the user grants access.
+  if (fs.existsSync(glmAuthPath())) readings.push({ vendor: "glm", hosts: ["api.z.ai"] });
   return {
     archive: ARCHIVE_ROOT,
     sources,

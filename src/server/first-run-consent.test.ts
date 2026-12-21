@@ -33,6 +33,12 @@ async function startOnce(root: string, consent?: { limit_readings: boolean; clou
       body: JSON.stringify({ subject: "claude" }) })).status;
     let confirmed = null;
     const consent = ${JSON.stringify(consent ?? null)};
+    if (consent) {
+      const access = { localHistory: true, accountLimits: consent.limit_readings, cloudHistory: consent.cloud_import, prices: false };
+      const saved = await fetch(base + "/api/onboarding", { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ access }) });
+      if (!saved.ok) throw new Error("Cannot save first-run consent");
+    }
     if (consent) confirmed = (await (await fetch(base + "/api/setup/confirm", { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify(consent) })).json()).locations_confirmed;
     // Probes are first scheduled 3 and 4 seconds after the start.
@@ -83,7 +89,7 @@ test("nothing reaches the network before consent, also after a restart; agreeing
     const waiting = await startOnce(root);
     expect(waiting.outbound).toEqual([]);
     expect(waiting.codexPolls).toBe(0);
-    expect(waiting.login).toBe(409);
+    expect(waiting.login).toBe(403);
     // The screen's facts come from a read-only scan: both synthetic sources with their files and bytes.
     const sources = Object.fromEntries(waiting.preview!.sources.map(source => [source.vendor, source]));
     expect(sources.claude).toMatchObject({ files: 1, bytes: 6 });

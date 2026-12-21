@@ -11,6 +11,7 @@ test("real server gates automatic and manual collection before consent and after
   fs.writeFileSync(path.join(root, "config/accounts.json"), JSON.stringify({version:2,subscriptions:[],sources:[]}));
   fs.writeFileSync(path.join(root, "home/.claude/.credentials.json"), "synthetic credential sentinel");
   fs.writeFileSync(path.join(root, "home/.codex/sessions/history.jsonl"), "synthetic source sentinel");
+  fs.writeFileSync(path.join(root, "home/auth.json"), "synthetic credential sentinel");
   fs.writeFileSync(script, `
     import assert from "node:assert/strict";
     import fs from "node:fs";
@@ -18,7 +19,7 @@ test("real server gates automatic and manual collection before consent and after
     const originalRead = fs.readFileSync;
     let sourceReads = 0, network = 0, providerRuns = 0;
     fs.readFileSync = function(file,...args) {
-      if (/credentials|history\\.jsonl/.test(String(file))) sourceReads++;
+      if (/credentials|auth\\.json|history\\.jsonl/.test(String(file))) sourceReads++;
       return originalRead.call(this,file,...args);
     };
     const originalFetch = globalThis.fetch;
@@ -38,6 +39,7 @@ test("real server gates automatic and manual collection before consent and after
     const post=async(url,body)=>{const response=await fetch(base+url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});return {status:response.status,body:await response.json()};};
     try {
       assert.equal((await get("/api/onboarding")).body.required,true);
+      assert.equal((await get("/api/setup/preview")).status,200);
       const setup=await get("/api/setup");assert.equal(setup.status,200);assert.deepEqual(setup.body.profiles,[]);
       for(const timer of timers) await timer();
       for(const route of ["/api/sync","/api/account-state","/api/analysis/rebuild","/api/setup/cloud-sessions","/api/claude-login","/api/projects/remap","/api/setup/archive-move"])
@@ -63,7 +65,7 @@ test("real server gates automatic and manual collection before consent and after
   `);
   try {
     const child = Bun.spawn([process.execPath, script], {env:{...process.env,TOKENATLAS_CONFIG:path.join(root,"config"),TOKENATLAS_ARCHIVE:path.join(root,"archive"),
-      TOKENATLAS_LOCAL_STATE:path.join(root,"state"),USERPROFILE:path.join(root,"home"),HOME:path.join(root,"home"),
+      TOKENATLAS_LOCAL_STATE:path.join(root,"state"),TOKENATLAS_GLM_AUTH:path.join(root,"home/auth.json"),USERPROFILE:path.join(root,"home"),HOME:path.join(root,"home"),
       TOKENATLAS_SYNC_MINUTES:"5",TOKENATLAS_PROBE_MINUTES:"1",TOKENATLAS_GEMINI_MINUTES:"1"},stdout:"pipe",stderr:"pipe"});
     const [code,stdout,stderr] = await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
     if(code!==0) throw new Error(stderr+stdout);

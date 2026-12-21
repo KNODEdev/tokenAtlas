@@ -101,6 +101,16 @@ test("offline: the request fails, the dollars stay unknown and the day is asked 
   resetFxRatesState();
   expect(advanceFxRates(db, { canWrite: () => true, now: NOW, network: false, fetchImpl: offline })).toMatchObject({ fetching: false });
   expect(calls).toBe(2);
+  const previous = process.env.TOKENATLAS_FX_FETCH;
+  try {
+    process.env.TOKENATLAS_FX_FETCH = "0";
+    expect(advanceFxRates(db, { canWrite: () => true, now: NOW, mayFetch: () => true, fetchImpl: offline }))
+      .toMatchObject({ fetching: false });
+    expect(calls).toBe(2);
+  } finally {
+    if (previous === undefined) delete process.env.TOKENATLAS_FX_FETCH;
+    else process.env.TOKENATLAS_FX_FETCH = previous;
+  }
 });
 
 test("a failed range keeps the others; a failed write keeps the fetched rates for the next turn", async () => {

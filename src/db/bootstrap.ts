@@ -543,6 +543,18 @@ function installCandidate(
   }
 }
 
+// An empty index may already have completed the local folder confirmation before its first import.
+function confirmedLocationsAt(file: string): string | null {
+  if (!fs.existsSync(file)) return null;
+  let db: Database | undefined;
+  try {
+    db = new Database(file, { readonly: true });
+    const row = db.query("SELECT value FROM meta WHERE key='setup:locations-confirmed'").get() as { value: string } | null;
+    return row?.value ?? null;
+  } catch { return null; }
+  finally { db?.close(true); }
+}
+
 function installEmptyFallback(options: BootstrapAtlasIndexOptions): void {
   const directory = path.dirname(options.localDbPath);
   if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true });
@@ -553,7 +565,11 @@ function installEmptyFallback(options: BootstrapAtlasIndexOptions): void {
     initializeActiveAtlasCore(workingPath);
     applyMigrations(workingPath, options.migrationsFolder);
     const writable = new Database(workingPath);
-    try { writable.query("INSERT INTO meta(key,value) VALUES(?,?)").run(RECOVERY_KEY, crypto.randomUUID()); }
+    try {
+      writable.query("INSERT INTO meta(key,value) VALUES(?,?)").run(RECOVERY_KEY, crypto.randomUUID());
+      const confirmed = confirmedLocationsAt(options.localDbPath);
+      if (confirmed) writable.query("INSERT INTO meta(key,value) VALUES(?,?)").run("setup:locations-confirmed", confirmed);
+    }
     finally { writable.close(true); }
     const sqlite = new Database(workingPath, { readonly: true });
     try {

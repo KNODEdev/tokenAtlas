@@ -287,7 +287,7 @@ const JOBS: readonly BackgroundJob[] = [
   }},
   // NBP rates of payments in other currencies: fetched between turns, stored here, before the cycles that convert them.
   { scope: "fx-rates", run(turn) {
-    const fx = advanceFxRates(turn.db, { canWrite: turn.canWrite, network: turn.networkPrices?.(), mayFetch: turn.networkPrices });
+    const fx = advanceFxRates(turn.db, { canWrite: turn.canWrite, mayFetch: turn.networkPrices });
     if (!fx) return false;
     turn.backlog.report("fx-rates", "fetch", "fetching exchange rates", "items", fx.waiting);
     return fx.stored > 0;
