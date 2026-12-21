@@ -43,6 +43,9 @@ const isGlob = (pattern: string) => /[*?[]/.test(pattern);
  * range matches nothing, as in SQLite; no pattern fails to compile.
  */
 function sqliteGlob(pattern: string): (value: string) => boolean {
+  // Reject unrelated workspace paths before allocating code points for SQLite's full matcher.
+  // Only literals before the first character class are unambiguously required.
+  const literal = pattern.split("[", 1)[0]!.split(/[*?]+/).reduce((a, b) => a.length >= b.length ? a : b);
   const p = Array.from(pattern, c => c.codePointAt(0)!);
   const STAR = 42, ONE = 63, SET = 91, CLOSE = 93, CARET = 94, DASH = 45;
   const MATCH = 0, NOMATCH = 1, NOWILDCARD = 2;
@@ -97,7 +100,7 @@ function sqliteGlob(pattern: string): (value: string) => boolean {
     }
     return si >= s.length ? MATCH : NOMATCH;
   };
-  return value => compare(0, Array.from(value, c => c.codePointAt(0)!), 0) === MATCH;
+  return value => value.includes(literal) && compare(0, Array.from(value, c => c.codePointAt(0)!), 0) === MATCH;
 }
 
 /** The tables the rules apply to and their keys (remap.ts `tableSpecs`); every one records a directory and a repository. */
@@ -173,12 +176,25 @@ export function compileProjectResolver(cfg: ProjectsConfig, storesOf: (table: Pr
     return true;
   };
   const inDay = (rule: Compiled, day: string) => (rule.from === undefined || day >= rule.from) && (rule.until === undefined || day < rule.until);
+  // Threads can share a working directory. Only the place fields used by matchesPlace select candidates.
+  const workspaceMatches = new Map<string, Compiled[]>();
+  const candidates = (table: ProjectTable, place: ProjectPlace) => {
+    const rules = fallback.get(table)!;
+    if (!rules.length) return rules;
+    const key = JSON.stringify([table, place.store, place.cwd, place.repo, place.project]);
+    const known = workspaceMatches.get(key);
+    if (known) return known;
+    const matches = rules.filter(rule => matchesPlace(rule, place));
+    if (workspaceMatches.size >= 4096) workspaceMatches.delete(workspaceMatches.keys().next().value!);
+    workspaceMatches.set(key, matches);
+    return matches;
+  };
   return {
     stamp: createHash("sha256").update(JSON.stringify([PROJECT_RESOLVER_RULE, ordered, automatic, [...perTable.entries()].map(([table, rules]) => [table, [...rules, ...fallback.get(table)!].map(rule => [...rule.store ?? []])])])).digest("hex"),
     resolve(table, place, day) {
       place = normalizedPlace(place);
       for (const rule of perTable.get(table)!) if (matchesPlace(rule, place) && inDay(rule, day)) return rule.id;
-      const ids = new Set(fallback.get(table)!.filter(rule => matchesPlace(rule, place) && inDay(rule, day)).map(rule => rule.id));
+      const ids = new Set(candidates(table, place).filter(rule => inDay(rule, day)).map(rule => rule.id));
       return ids.size === 1 ? [...ids][0]! : null;
     },
     dated(table, place) {
@@ -189,7 +205,7 @@ export function compileProjectResolver(cfg: ProjectsConfig, storesOf: (table: Pr
         if (rule.dated) return true;
         return false;
       }
-      return fallback.get(table)!.some(rule => rule.dated && matchesPlace(rule, place));
+      return candidates(table, place).some(rule => rule.dated);
     },
   };
 }

@@ -1,9 +1,12 @@
-import type { Database } from "../db/sqlite";
+import { isReadonlyConnection, type Database } from "../db/sqlite";
+import { codexLedgerFactsPending } from "../db/read-freshness";
 import { unionActivity, type ActivityInterval } from "../db/activity-intervals";
+import { codexLedgerPublished, codexLedgerWorkPending, readCodexLedgerState } from "../db/codex-ledger-state";
+import { CodexLedgerNotReady } from "../db/codex-price-ledger";
 import { currentProjectRules, placeSubject } from "../projects/rules-now";
 import type { AccountReadPlan, AccountResolver } from "./account-resolver";
-import { codexActivityKey, readActivityDays, readCodexOwnedDays, readCodexPlaces, readUsageLedgerPlaces,
-  requireUsageLedgerSums } from "./ledger-sums";
+import { codexActivityKey, codexSumsPresent, readActivityDays, readCodexOwnedDays, readCodexPlaces, readUsageLedgerPlaces,
+  requireUsageLedgerSums, type CodexOwnedDay } from "./ledger-sums";
 import { ownedRegisterRows } from "./stored-history-usage";
 import type { RateCard } from "./pricing";
 import { resolveCodexSubId } from "./capacity-equivalents";
@@ -19,9 +22,39 @@ function activityReadRange(range: { since?: string; until?: string }): { since?:
   return { ...(range.since ? { since: shift(range.since, -2) } : {}), ...(range.until ? { until: shift(range.until, 2) } : {}) };
 }
 
+interface CodexActivity {
+  days: ReadonlyMap<string, Readonly<CodexOwnedDay>>;
+  intervals: ReadonlyMap<string, ActivityInterval[]>;
+  places: ReturnType<typeof readCodexPlaces> | null;
+}
+
+// Retain at most one bounded set of unclassified dimensions per reader. Each consumer applies current project rules.
+const activityMemo = new WeakMap<Database, { resolver: AccountResolver; key: string; value: CodexActivity }>();
+
+/** One snapshot supplies traffic, session time and wall-clock intervals for ranking or history. */
+export function readCodexProjectActivity(db: Database, resolver: AccountResolver, cutoff: number,
+  range: { since?: string; until?: string }): CodexActivity {
+  if (codexSumsPresent(db) && !codexLedgerPublished(db)) throw new CodexLedgerNotReady("Codex price ledger is not published");
+  const state = db.inTransaction && isReadonlyConnection(db) ? readCodexLedgerState(db) : null;
+  const reusable = state?.activity_published && !codexLedgerFactsPending(db) && !codexLedgerWorkPending(db, ["activity", "session"]);
+  const key = reusable ? JSON.stringify([state.revision, cutoff, range.since, range.until]) : null;
+  const hit = activityMemo.get(db);
+  if (key && hit?.resolver === resolver && hit.key === key) return hit.value;
+  activityMemo.delete(db);
+  const intervals = new Map<string, ActivityInterval[]>();
+  const days = readCodexOwnedDays(db, resolver, cutoff, activityReadRange(range), intervals);
+  const value = { days, intervals, places: days.size ? readCodexPlaces(db) : null };
+  if (key && value.places && days.size <= 30_000 && value.places.size <= 30_000) {
+    let count = 0;
+    for (const spans of intervals.values()) count += spans.length;
+    if (count <= 100_000) activityMemo.set(db, { resolver, key, value });
+  }
+  return value;
+}
+
 /** Reads prepared interval unions. Only the existing account-boundary/mixed-session exceptions read facts. */
 export function readProjectActivity(db: Database, resolver: AccountResolver, rates: RateCard, cutoff: number,
-  range: { since?: string; until?: string }): ProjectActivity[] {
+  range: { since?: string; until?: string }, codex: ReturnType<typeof readCodexProjectActivity>): ProjectActivity[] {
   const expanded = activityReadRange(range), rules = currentProjectRules(db), result: ProjectActivity[] = [];
   for (const provider of ["claude", "grok", "glm"] as const) {
     if (!requireUsageLedgerSums(db, provider)) continue;
@@ -39,12 +72,9 @@ export function readProjectActivity(db: Database, resolver: AccountResolver, rat
     for (const plan of plans) collect(plan, "e");
     if (provider === "glm") collect({ provider, account: "*", identityKeys: [], ranges: [], owns: () => true, days: () => [] }, "o");
   }
-  const codex = new Map<string, ActivityInterval[]>();
-  const rows = readCodexOwnedDays(db, resolver, cutoff, expanded, codex);
-  if (rows.size) {
-    const dims = readCodexPlaces(db);
-    for (const row of rows.values()) {
-      const place = dims.get(row.dim)!, spans = codex.get(codexActivityKey(row.day, row.dim, row.owner));
+  if (codex.places) {
+    for (const row of codex.days.values()) {
+      const place = codex.places.get(row.dim)!, spans = codex.intervals.get(codexActivityKey(row.day, row.dim, row.owner));
       if (spans?.length) result.push({ subject: placeSubject(rules, "codex", place, row.day), repo: place.repo, source: place.source,
         vendor: "codex", model: place.model, account: resolveCodexSubId(row.owner), intervals: spans });
     }

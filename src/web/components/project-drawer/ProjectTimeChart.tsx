@@ -1,12 +1,15 @@
 import type { CalendarGranularity, RepoBucketPoint } from "../../lib/api";
 import { WORKDAY_HOURS, duration, workTimeLine } from "../../lib/format";
-import { calendarDateLabels } from "../../lib/chart-dates";
 import { spacedTicks } from "../WindowBarChart";
 import { useWidth } from "../WindowStatusCard";
 import { useState } from "react";
 import { useI18n } from "../../lib/i18n";
 import { hours, MASK } from "./format";
 import { CaptureControls, ChartHead } from "./presentation";
+import { ChartTip } from "./ChartTip";
+import { bucketAxisLabels, bucketTitle, plotFrame, valueAxis } from "./chart-axis";
+import { formatQty } from "../../lib/mixFormat";
+import "./history-chart.css";
 
 const FULL_TIME_HOURS: Record<CalendarGranularity, number> = {
   day: WORKDAY_HOURS,
@@ -61,20 +64,33 @@ export function ProjectTimeChart({
   const machineParts = (p: RepoBucketPoint) =>
     machines.map((machine) => ({ machine, seconds: p.active_by_machine?.[machine] ?? 0 })).filter((part) => part.seconds > 0);
   const fullTime = FULL_TIME_HOURS[granularity];
-  const maxHours = Math.max(...points.map((p) => hours(p.active_seconds || 0)), fullTime * 1.05, 0.1);
-  const W = 100;
-  const H = 130;
-  const padTop = 8;
-  const padBottom = 18;
-  const plotH = H - padTop - padBottom;
-  const slot = W / points.length;
-  const barW = Math.max(slot * 0.65, 0.7);
-  const refY = padTop + plotH * (1 - fullTime / maxHours);
-  const dateLabels = calendarDateLabels(points.map(point => point.bucket), locale);
-  const keptDates = spacedTicks(dateLabels.map((text, index) => ({ text, center: (index + 0.5) * chartWidth / points.length })));
-  const hoveredPoint = hoverIdx != null ? points[hoverIdx] : null;
+  const H = 170;
+  const frame = plotFrame(chartWidth, H, points.length);
+  const { left, right, top, bottom, plotH, slot, barW } = frame;
+  const axis = valueAxis(Math.max(...points.map((p) => hours(p.active_seconds || 0)), fullTime * 1.05, 0.1));
+  const y = (value: number) => bottom - (plotH * value) / axis.top;
+  const refY = y(fullTime);
+  const dateLabels = bucketAxisLabels(points.map(point => point.bucket), granularity, locale);
+  const keptDates = spacedTicks(dateLabels.map((text, index) => ({ text, center: frame.center(index) })));
+  const hoveredPoint = hoverIdx != null ? points[hoverIdx] ?? null : null;
+  const showTotals = !hideValues && slot >= 46;
   const granLabel =
     granularity === "day" ? t("day", "dzień") : granularity === "week" ? t("week", "tydzień") : t("month", "miesiąc");
+  const hoverTitle = hoveredPoint ? bucketTitle(hoveredPoint.bucket, granularity, locale) : "";
+  const tip = hoveredPoint && (
+    <ChartTip
+      at={frame.center(hoverIdx!) / chartWidth}
+      title={hideValues ? <>{hoverTitle} <span className="ui-missing">· {t("values hidden", "liczby ukryte")}</span></> : hoverTitle}
+      rows={[
+        ...machineParts(hoveredPoint).map(({ machine, seconds }) => ({
+          key: machine, label: machineName(machine), color: machineColor(machine), value: hideValues ? MASK : `≈ ${duration(hours(seconds))}`,
+        })),
+        { key: "total", total: true, label: t("Total", "Razem"), value: hideValues ? MASK : `≈ ${duration(hours(hoveredPoint.active_seconds))}` },
+        { key: "workdays", muted: true, label: t("Work time", "Czas pracy"), value: hideValues ? MASK : workTimeLine(hours(hoveredPoint.active_seconds)) ?? "—" },
+        { key: "sessions", muted: true, label: t("sessions summed", "suma sesji"), value: hideValues ? MASK : `≈ ${duration(hours(hoveredPoint.session_seconds))}` },
+      ]}
+    />
+  );
   return (
     <div
       ref={cardRef}
@@ -86,168 +102,88 @@ export function ProjectTimeChart({
       <ChartHead
         title={title}
         help={t(
-          "Bars: wall-clock active hours per {0}, one segment per computer. Sessions running at the same time on one computer (subagents, reviews) count once; \"sessions summed\" adds each session's own time. Dashed line: full work capacity ({1} h per {2}, {3}h/workday) - reference, not a target.",
-          `Słupki: godziny aktywne wg zegara na ${granLabel}, jeden odcinek na komputer. Sesje działające naraz na jednym komputerze (subagenty, przeglądy) liczą się raz; „suma sesji" dodaje czas każdej sesji osobno. Przerywana linia: pełny wymiar pracy (${fullTime} h na ${granLabel}, ${WORKDAY_HOURS}h/dzień rob.) — odniesienie, nie cel.`, [granLabel, fullTime, granLabel, WORKDAY_HOURS],
+          "Bars: wall-clock active hours per {0}, one segment per computer; the figure above a bar is its total. Sessions running at the same time on one computer (subagents, reviews) count once; \"sessions summed\" adds each session's own time. Dashed line: full work capacity ({1} h per {2}, {3}h/workday) - reference, not a target. Idle threshold {4} min.",
+          `Słupki: godziny aktywne wg zegara na ${granLabel}, jeden odcinek na komputer; liczba nad słupkiem to jego suma. Sesje działające naraz na jednym komputerze (subagenty, przeglądy) liczą się raz; „suma sesji" dodaje czas każdej sesji osobno. Przerywana linia: pełny wymiar pracy (${fullTime} h na ${granLabel}, ${WORKDAY_HOURS}h/dzień rob.) — odniesienie, nie cel. Próg bezczynności ${idleGap} min.`, [granLabel, fullTime, granLabel, WORKDAY_HOURS, idleGap],
         )}
         controls={<CaptureControls targetRef={cardRef} fileName={fileName} label={t("time spent on the project", "czas spędzony na projekcie")} />}
       />
-      <div style={{ marginBottom: 8 }}>
-        <div style={{ minWidth: 0 }}>
-          {hoveredPoint ? (
-            <div
-              className="mono"
-              style={{
-                fontSize: "var(--fs-3)",
-                padding: "var(--s-2) var(--s-4)",
-                background: "var(--sunk)",
-                borderRadius: "var(--r-chip)",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 8,
-              }}
-            >
-              <span style={{ fontWeight: 600, color: "var(--text)" }}>{hoveredPoint.bucket}</span>
-              {hideValues ? (
-                <span style={{ color: "var(--faint)" }}>{t("values hidden", "liczby ukryte")}</span>
-              ) : (
-                <>
-                  <span style={{ color: "var(--violet)" }}>
-                    ≈ <strong>{duration(hours(hoveredPoint.active_seconds))}</strong>
-                  </span>
-                  {machineParts(hoveredPoint).map(({ machine, seconds }) => (
-                    <span key={machine} data-hover-machine={machine} style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--muted)" }}>
-                      <span style={{ width: 8, height: 8, borderRadius: "var(--r-bar)", background: machineColor(machine), display: "inline-block" }} />
-                      {machineName(machine)} ≈ {duration(hours(seconds))}
-                    </span>
-                  ))}
-                  <span style={{ color: "var(--faint)" }}>
-                    {t("sessions summed", "suma sesji")} ≈ {duration(hours(hoveredPoint.session_seconds))}
-                  </span>
-                  <span style={{ color: "var(--muted)" }}>{workTimeLine(hours(hoveredPoint.active_seconds))}</span>
-                </>
-              )}
-            </div>
-          ) : (
-            <div style={{ height: 26 }} />
-          )}
-        </div>
-      </div>
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="none"
-        style={{ width: "100%", height: 130, display: "block", overflow: "visible" }}
-        onMouseLeave={() => setHoverIdx(null)}
-      >
-        {[0, 0.5, 1].map((pct) => {
-          const y = padTop + plotH * (1 - pct);
-          return (
-            <line
-              key={pct}
-              x1={0}
-              x2={W}
-              y1={y}
-              y2={y}
-              stroke="var(--line)"
-              strokeWidth={1}
-              strokeDasharray={pct > 0 ? "3 4" : undefined}
-              vectorEffect="non-scaling-stroke"
-            />
-          );
-        })}
-        <line
-          x1={0}
-          x2={W}
-          y1={refY}
-          y2={refY}
-          stroke="var(--warn)"
-          strokeWidth={1}
-          strokeDasharray="4,3"
-          vectorEffect="non-scaling-stroke"
-          opacity={0.7}
-        />
-        {points.map((p, i) => {
-          const x = i * slot + (slot - barW) / 2;
-          const isHovered = hoverIdx === i;
-          // One segment per computer, stacked from the bottom; a point without the split stays one bar.
-          const parts = machines.length ? machineParts(p) : [{ machine: "", seconds: p.active_seconds || 0 }];
-          let base = padTop + plotH;
-          return (
-            <g
-              key={p.bucket}
-              onMouseEnter={() => setHoverIdx(i)}
-              style={{ cursor: "pointer", opacity: hoverIdx == null || isHovered ? 1 : 0.55 }}
-            >
-              <title>
-                {hideValues
+      <div className="phc-plot">
+        <svg className="phc-svg" viewBox={`0 0 ${chartWidth} ${H}`} width="100%" height={H} onMouseLeave={() => setHoverIdx(null)}>
+          {axis.ticks.map((value, i) => (
+            <g key={value}>
+              {i > 0 && <line className="phc-grid" x1={left} x2={right} y1={y(value)} y2={y(value)} />}
+              {!hideValues && <text className="phc-tick" x={left - 8} y={y(value) + 3} textAnchor="end">{formatQty(value)} h</text>}
+            </g>
+          ))}
+          {points.map((p, i) => {
+            const x = left + i * slot + (slot - barW) / 2;
+            // One segment per computer, stacked from the bottom; a point without the split stays one bar.
+            const parts = machines.length ? machineParts(p) : [{ machine: "", seconds: p.active_seconds || 0 }];
+            let base = bottom;
+            const label = keptDates[i] ? dateLabels[i] : null;
+            return (
+              <g
+                key={p.bucket}
+                className={`phc-column${hoverIdx === i ? " is-on" : ""}`}
+                data-bucket={p.bucket}
+                role="img"
+                aria-label={hideValues
                   ? `${p.bucket}\n${t("values hidden", "liczby ukryte")}`
                   : `${p.bucket}\n` +
                     `${t("Active time", "Czas aktywny")}: ≈ ${duration(hours(p.active_seconds))} (${t("threshold", "próg")} ${idleGap}m)\n` +
                     machineParts(p).map(({ machine, seconds }) => `${machineName(machine)}: ≈ ${duration(hours(seconds))}\n`).join("") +
                     `${t("Sessions summed", "Suma sesji")}: ≈ ${duration(hours(p.session_seconds))}\n` +
                     `${workTimeLine(hours(p.active_seconds)) ?? ""}`}
-              </title>
-              <rect x={i * slot} y={padTop} width={slot} height={plotH} fill="transparent" />
-              {parts.map(({ machine, seconds }) => {
-                const h = (plotH * hours(seconds)) / maxHours;
-                if (h <= 0) return null;
-                base -= h;
-                return (
-                  <rect
-                    key={machine}
-                    data-machine={machine || undefined}
-                    x={x}
-                    y={base}
-                    width={barW}
-                    height={Math.max(h, 0.1)}
-                    fill={machine ? machineColor(machine) : "var(--violet)"}
-                    stroke="var(--surface)"
-                    strokeWidth={1}
-                    vectorEffect="non-scaling-stroke"
-                    rx={0.3}
-                  />
-                );
-              })}
-            </g>
-          );
-        })}
-      </svg>
-      <div style={{ display: "flex", fontFamily: "var(--font-figure)", fontSize: "var(--fs-1)", color: "var(--muted)", marginTop: "var(--s-2)" }}>
-        {points.map((p, i) => (
-          <div key={p.bucket} title={Number.isFinite(Date.parse(p.bucket)) ? new Date(p.bucket).toISOString().slice(0, 10) + " UTC" : p.bucket} style={{ flex: 1, minWidth: 0, textAlign: i === 0 ? "left" : i === points.length - 1 ? "right" : "center", whiteSpace: "nowrap" }}>
-            {keptDates[i] ? dateLabels[i] : ""}
-          </div>
-        ))}
+                onMouseEnter={() => setHoverIdx(i)}
+              >
+                <rect className="phc-column-hit" x={left + i * slot} y={top - 18} width={slot} height={plotH + 18} />
+                {parts.map(({ machine, seconds }) => {
+                  const h = (plotH * hours(seconds)) / axis.top;
+                  if (h <= 0) return null;
+                  base -= h;
+                  return (
+                    <rect
+                      key={machine}
+                      className="phc-segment"
+                      data-machine={machine || undefined}
+                      x={x}
+                      y={base}
+                      width={barW}
+                      height={Math.max(h, 0.5)}
+                      fill={machine ? machineColor(machine) : "var(--violet)"}
+                    />
+                  );
+                })}
+                {showTotals && (p.active_seconds || 0) > 0 && (
+                  <text className="phc-total" x={frame.center(i)} y={base - 6} textAnchor="middle">{formatQty(Math.round(hours(p.active_seconds) * 10) / 10)} h</text>
+                )}
+                {label && <text className="phc-date" x={frame.center(i)} y={H - 6} textAnchor="middle">{label}</text>}
+              </g>
+            );
+          })}
+          <g pointerEvents="none">
+            <line x1={left} x2={right} y1={refY} y2={refY} stroke="var(--warn)" strokeWidth={1} strokeDasharray="4 3" opacity={0.8} />
+            <text className="phc-note" x={right} y={refY - 4} textAnchor="end">{t("full time", "pełny etat")} {fullTime} h</text>
+          </g>
+          <line className="phc-axis" x1={left} x2={right} y1={bottom} y2={bottom} />
+        </svg>
+        {tip}
       </div>
-      <div
-        className="mono"
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "4px 14px",
-          marginTop: "var(--s-5)",
-          paddingTop: "var(--s-4)",
-          borderTop: "var(--rule)",
-          fontSize: "var(--fs-3)",
-        }}
-      >
-        <span style={{ color: "var(--text)", fontWeight: 600 }}>
+      <div className="phc-legend">
+        <span className="phc-legend-item" style={{ fontWeight: "var(--fw-semibold)" }} title={hideValues ? undefined : workTimeLine(hours(totalSeconds)) ?? undefined}>
           {t("total", "razem")} ≈ {hideValues ? MASK : duration(hours(totalSeconds))}
         </span>
-        {!hideValues && <span style={{ color: "var(--muted)" }}>{workTimeLine(hours(totalSeconds))}</span>}
         {machines.map((machine) => (
-          <span key={machine} data-legend-machine={machine} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <span style={{ width: 8, height: 8, borderRadius: "var(--r-bar)", background: machineColor(machine), display: "inline-block" }} />
-            <span style={{ color: "var(--text)" }}>{machineName(machine)}</span>
-            <span style={{ color: "var(--faint)" }}>≈ {hideValues ? MASK : duration(hours(machineSeconds.get(machine) ?? 0))}</span>
+          <span key={machine} data-legend-machine={machine} className="phc-legend-item">
+            <span className="phc-swatch" style={{ background: machineColor(machine) }} />
+            <span>{machineName(machine)}</span>
+            <span className="phc-legend-value">≈ {hideValues ? MASK : duration(hours(machineSeconds.get(machine) ?? 0))}</span>
           </span>
         ))}
-        <span data-summed-sessions style={{ color: "var(--faint)" }}>
+        <span data-summed-sessions className="phc-legend-item is-key"
+          title={t("Each session's own time added up; parallel sessions count separately.", "Czas każdej sesji dodany osobno; sesje równoległe liczą się oddzielnie.")}>
           {t("sessions summed", "suma sesji")} ≈ {hideValues ? MASK : duration(hours(summedSeconds))}
         </span>
-        <span style={{ color: "var(--faint)" }}>{t("threshold", "próg")} {idleGap}m</span>
       </div>
     </div>
   );

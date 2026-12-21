@@ -13,6 +13,7 @@ import type { AppContext } from "./api";
 import { createTestDatabase } from "../sync/test-support";
 import { prepareProviderReaderFacts } from "./provider-reader.fixture";
 import { ensureLimitWindowSchema } from "../db/limit-windows";
+import { ACCOUNT_PERIODS, loadPeriods, recordPeriodReading, replaceDeclaredPeriods } from "../db/period-store";
 import fs from "node:fs";
 
 afterEach(() => { for (const db of openedDatabases.splice(0)) db.close(); });
@@ -86,6 +87,35 @@ test("Codex project and model timelines keep exact edges, canonical copies and p
   expect(changed.projects.some(project => project.project_id === "7")).toBe(false);
   expect(changed.projects.some(project => project.project_id === "new")).toBe(true);
 });
+test("project selector and report accept an observed login without a subscription declaration and keep its time boundaries", async () => {
+  const { db, base } = codexCallsScene();
+  const ctx = { sqlite: db, rateCards: card, accounts: { version: 2, sources: [], subscriptions: [] },
+    subIdToHomes: new Map() } as unknown as AppContext;
+  const request = { account: "acct", from: base.from, until: base.until };
+  const declared = { ...ctx, accounts: { ...ctx.accounts, subscriptions: [{ id: "acct", vendor: "codex" }] } } as AppContext;
+  const expected = readWindowProjects(declared, request);
+  const periods = loadPeriods(db, ACCOUNT_PERIODS);
+  const login = periods.find(p => p.value === request.account)!;
+  replaceDeclaredPeriods(db, ACCOUNT_PERIODS, periods.filter(p => p.origin === "declared" && p.value !== request.account));
+  recordPeriodReading(db, ACCOUNT_PERIODS, { provider: login.provider, subject: login.subject, ts: login.from, value: request.account });
+  const url = new URL("http://local/api/window-projects?" + new URLSearchParams({ ...request, account: "ACCT" }));
+  const screen = WINDOW_SCREENS[url.pathname]!;
+  const changes = db.query("SELECT total_changes() n").get();
+  expect(screen.scope(url, ctx)).toMatchObject({ provider: "codex", account: "acct" });
+  expect(screen.configuration!(ctx, url)).toBeString();
+  const response = await screen.produce(ctx, url);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(expected);
+  expect(expected.projects.some(p => p.name === "Seven" && p.calls > 0)).toBe(true);
+  expect(readWindowProjects(ctx, { ...request, until: new Date(login.from).toISOString() }).projects).toEqual([]);
+  expect(db.query("SELECT total_changes() n").get()).toEqual(changes);
+
+  recordPeriodReading(db, ACCOUNT_PERIODS, { provider: "claude", subject: "claude/other", ts: login.from, value: request.account });
+  expect(screen.scope(url, ctx)).toBeNull();
+  expect(handleWindowProjects(ctx, url).status).toBe(400);
+  expect(screen.scope(url, declared)).toMatchObject({ provider: "codex", account: "acct" });
+});
+
 test("unknown scopes and malformed, reversed or excessive ranges fail before report preparation", () => {
   const ctx = { accounts: { subscriptions: [] } } as unknown as AppContext;
   const url = new URL("http://local/api/window-projects?account=missing&from=2026-09-16T12:00:00Z&until=2026-09-16T13:00:00Z");

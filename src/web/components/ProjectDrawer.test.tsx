@@ -203,7 +203,8 @@ describe("ukrywanie liczb na wykresach", () => {
     expect(hidden).not.toContain("$12.34");
     expect(hidden).toContain("codex1");
     expect(hidden).toContain("05-18");
-    expect(hidden).toContain("active time");
+    // Hidden values keep the grid but not the axis figures.
+    expect(hidden).not.toContain('class="phc-tick"');
   });
   it("marks a mixed known+null stack as incomplete instead of fabricating a zero bar", () => {
     const mixed: RepoBucketPoint[] = [
@@ -310,10 +311,10 @@ describe("ukrywanie liczb na wykresach", () => {
     expect(html).toContain("sessions summed ≈ 9h 00m");
     expect(html).toContain("unknown computer");
     expect(html).toContain('fill="var(--violet)"');
-    expect(html).toContain("vector-effect=\"non-scaling-stroke\"");
+    expect(html).toContain(">full time 40 h<");
     const hidden = renderToStaticMarkup(<ProjectTimeChart points={split} granularity="week" idleGap={15} hideValues fileName="t.png" />);
     expect(hidden).not.toContain("EXAMPLE-LAPTOP-A: ≈");
-    expect(hidden).toContain("EXAMPLE-LAPTOP-A</span><span style=\"color:var(--faint)\">≈ •••");
+    expect(hidden).toContain("EXAMPLE-LAPTOP-A</span><span class=\"phc-legend-value\">≈ •••");
   });
   it("odróżnia okres przed pokryciem vendora od zmierzonego zera", () => {
     const coveragePoints: RepoBucketPoint[] = [
@@ -1050,7 +1051,7 @@ describe("usage chart in % of window limit", () => {
     const html = render("pct");
     expect(html).toContain("Share of each subscription&#x27;s window limit · per week");
     const bucket = html.match(/data-pct-bucket="2026-08-03"[\s\S]*?<\/g>/)?.[0] ?? "";
-    const rects = [...bucket.matchAll(/<rect data-sub="([^"]+)" data-pct="([^"]+)"[^>]*x="([^"]+)" y="([^"]+)"[^>]*width="([^"]+)" height="([^"]+)"/g)];
+    const rects = [...bucket.matchAll(/<rect class="phc-segment" data-sub="([^"]+)" data-pct="([^"]+)"[^>]*x="([^"]+)" y="([^"]+)"[^>]*width="([^"]+)" height="([^"]+)"/g)];
     expect(rects.map((m) => [m[1], m[2]])).toEqual([["codex1", "38.0"], ["codex2", "120.0"]]);
     // Grouped, not stacked: each bar starts on the baseline and they sit at different x.
     const [a, b] = rects.map((m) => ({ x: Number(m[3]), y: Number(m[4]), w: Number(m[5]), h: Number(m[6]) }));
@@ -1064,15 +1065,16 @@ describe("usage chart in % of window limit", () => {
     const html = render("pct");
     expect(html).toContain("data-limit-line");
     expect(html).toContain("limit 100%");
-    // The highest bar is 120%, so the limit line sits below the plot top (y = 8).
+    // The highest bar is 120%, so the axis runs to 150% (steps of 50) and the limit line sits below the plot top (y = 22, bottom 186).
     const y = Number(html.match(/data-limit-line=""[^>]*y1="([^"]+)"/)?.[1]);
     expect(y).toBeGreaterThan(8);
-    expect(y).toBeCloseTo(8 + 150 * (1 - 100 / 120), 5);
+    expect(y).toBeCloseTo(186 - 164 * (100 / 150), 5);
+    expect(html).toContain(">150%<");
   });
   it("dims a single-reading bar and tags it; gives an unmeasured subscription no bar and a tag", () => {
     const html = render("pct");
     expect(html).toMatch(/data-sub="codex2"[^>]*data-single=""[^>]*fill-opacity="0.45"[^>]*stroke-dasharray/);
-    expect(html).not.toMatch(/<rect data-sub="grok"/);
+    expect(html).not.toMatch(/<rect class="phc-segment" data-sub="grok"/);
     expect(html).toMatch(/data-legend-sub="codex2"[\s\S]*?title="codex2 note"[^>]*>1 reading</);
     expect(html).toMatch(/data-legend-sub="grok"[\s\S]*?title="grok note"[^>]*>no measurement</);
     expect(html).toMatch(/data-legend-sub="codex1"[\s\S]*?peak 38%/);

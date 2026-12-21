@@ -7,6 +7,12 @@
 .projects-tabs { display: flex; align-items: center; gap: var(--s-6); margin-bottom: var(--s-8); }
 .projects-head { display: flex; flex-direction: column; gap: var(--s-3); padding: 0 0 var(--s-5); }
 .projects-head .archive-legend { margin: 0; }
+.projects-search { display: inline-flex; align-items: center; gap: var(--s-3); max-width: 100%; }
+.projects-head .projects-search { flex-direction: row-reverse; }
+.projects-search .ui-input { width: 210px; min-width: 0; }
+.projects-search [role="status"] { white-space: nowrap; }
+.projects-search [role="status"]:empty { display: none; }
+.projects-rules-search { margin-bottom: var(--s-5); }
 
 /* Ranking: fixed columns so long names clip instead of widening the card. */
 .projects-ranking { max-height: 560px; overflow-y: auto; }

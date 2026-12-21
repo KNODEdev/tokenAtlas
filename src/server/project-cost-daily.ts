@@ -11,6 +11,7 @@ import { rational, add } from "../db/price-ledger-exact";
 import { readLedgerSums, requireUsageLedgerSums, sumTokens } from "./ledger-sums";
 import { addModels, addTypes, zeroTypes } from "./project-cost-values";
 import { readProjectCodexRows, codexPlanRow, codexPlanAllocationEligible } from "./project-cost-codex";
+import type { PublishedCodexLedgerBand } from "../db/codex-price-ledger";
 import { readCodexLedgerState } from "../db/codex-ledger-state";
 import { SubscriptionFactsPending } from "../db/subscription-facts";
 import { analysisHash } from "../db/analysis";
@@ -132,6 +133,7 @@ function buildDailyAggregate(
   const codex = readProjectCodexRows(sqlite, rateCards, range);
   if (codex) {
     const { rows, ledger } = codex;
+    const bands = new Map<number, PublishedCodexLedgerBand>();
     const exactBuckets = new Map<string, { day:string; subId:string; subject:string|null; amount:Rational; calls:number; tokens:number;
       tt:TokenTypeBreakdown; tu:Record<keyof TokenTypeBreakdown,Rational>;
       models:Map<string,{amount:Rational;calls:number;tokens:number}> }>();
@@ -157,7 +159,7 @@ function buildDailyAggregate(
       }
       if (row.subject === "p:_tmp") addTokenCalls(tmpByDay, row.day, rowTok, calls);
       else if (!row.subject) addTokenCalls(unassignedByDay, row.day, rowTok, calls);
-      const typed = codexLedgerApiTokenAmounts(sqlite, group, ledger)!;
+      const typed = codexLedgerApiTokenAmounts(sqlite, group, ledger, bands)!;
       const key = JSON.stringify([row.day,subId,row.subject]);
       const sum = exactBuckets.get(key) ?? { day:row.day,subId,subject:row.subject,amount:rational(0n),calls:0,tokens:0,
         tt:zeroTypes(),tu:{in_uncached:rational(0n),cache_read:rational(0n),cache_write:rational(0n),out:rational(0n)},models:new Map() };

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { api, ProjectMatch, ApiProject } from "../../lib/api";
 import { isBucket } from "../../../projects/bucket";
 import type { useAsync } from "../../lib/useAsync";
@@ -7,6 +7,7 @@ import { useI18n } from "../../lib/i18n";
 import { EmptyState, ErrorState, LoadingCard, Table, TableRow, Td, Th, GhostButton, Pill } from "../../components/ui";
 import { VendorPills } from "./VendorPills";
 import { ProjectEditor } from "./ProjectEditor";
+import { NoMatchingProjects, ProjectSearch, useProjectSearch } from "./ProjectSearch";
 
 export function ProjectRulesTable({
   state,
@@ -17,6 +18,10 @@ export function ProjectRulesTable({
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState<string | null>(null);
+  const rows = useMemo(() => [...(state.data?.projects ?? [])].sort(
+    (a, b) => Number(isBucket(a.id)) - Number(isBucket(b.id)) || b.tokens - a.tokens,
+  ), [state.data?.projects]);
+  const { query, setQuery, matches, active } = useProjectSearch(rows);
   if (state.error) return <ErrorState message={state.error} onRetry={state.reload} />;
   if (!state.data) return <LoadingCard label={t("Loading projects…", "Wczytuję projekty…")} height={320} shape="table" />;
   const { projects, unassigned } = state.data;
@@ -28,10 +33,9 @@ export function ProjectRulesTable({
       />
     );
   }
-  const rows = [...projects].sort(
-    (a, b) => Number(isBucket(a.id)) - Number(isBucket(b.id)) || b.tokens - a.tokens,
-  );
-  return (
+  // Keep the open editor mounted when its row is filtered out, so an unsaved draft survives.
+  const hiddenEditor = open && !matches.some(row => row.id === open) ? rows.find(row => row.id === open) : undefined;
+  const table = (
     <Table tableId="Projects:0">
       <thead>
         <TableRow header>
@@ -46,11 +50,12 @@ export function ProjectRulesTable({
         </TableRow>
       </thead>
       <tbody>
-        {rows.map((p) => (
+        {(hiddenEditor ? [...matches, hiddenEditor] : matches).map((p) => (
           <ProjectRowView
             key={p.id}
             project={p}
             projects={projects}
+            hidden={p === hiddenEditor}
             open={open === p.id}
             onToggle={() => setOpen(open === p.id ? null : p.id)}
             onChanged={() => {
@@ -59,7 +64,10 @@ export function ProjectRulesTable({
             }}
           />
         ))}
-        <TableRow>
+        {matches.length === 0 && <TableRow>
+          <Td colSpan={8}><NoMatchingProjects clear={() => setQuery("")} /></Td>
+        </TableRow>}
+        {!active && <TableRow>
           <Td style={{ color: "var(--muted)", fontWeight: "var(--fw-medium)" }}>{t("unassigned", "nieprzypisane")}</Td>
           <Td mono style={{ fontSize: "var(--fs-3)", color: "var(--faint)" }}>
             {t("no rule", "bez reguły")}
@@ -80,9 +88,17 @@ export function ProjectRulesTable({
             {relativeTime(unassigned.last_ts)}
           </Td>
           <Td> </Td>
-        </TableRow>
+        </TableRow>}
       </tbody>
     </Table>
+  );
+  return (
+    <>
+      <div className="projects-rules-search">
+        <ProjectSearch query={query} setQuery={setQuery} found={matches.length} total={rows.length} rules />
+      </div>
+      {table}
+    </>
   );
 }
 
@@ -96,12 +112,14 @@ function ruleLabel(m: ProjectMatch): string {
 function ProjectRowView({
   project,
   projects,
+  hidden,
   open,
   onToggle,
   onChanged,
 }: {
   project: ApiProject;
   projects: ApiProject[];
+  hidden: boolean;
   open: boolean;
   onToggle: () => void;
   onChanged: () => void;
@@ -109,7 +127,7 @@ function ProjectRowView({
   const { t } = useI18n();
   return (
     <>
-      <TableRow>
+      <TableRow hidden={hidden}>
         <Td>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span style={{ fontWeight: "var(--fw-medium)" }}>{project.name}</span>
@@ -148,7 +166,7 @@ function ProjectRowView({
         </Td>
       </TableRow>
       {open && (
-        <TableRow>
+        <TableRow hidden={hidden}>
           <Td colSpan={8} style={{ background: "var(--sunk)", whiteSpace: "normal" }}>
             <ProjectEditor project={project} projects={projects} onChanged={onChanged} />
           </Td>

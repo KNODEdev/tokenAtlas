@@ -18,6 +18,21 @@ const usage = (project: number, other: number, incomplete = false): PlanPeriodUs
   ["p:other", { tokens: other * 100, calls: other ? 1 : 0, api_usd: other }],
 ]) });
 
+test("a UTC midnight plan change reuses the published Claude days without reading individual calls", () => {
+  const f = createClaudeCodeAcceptanceFixture();
+  try {
+    const account = { id: ACCOUNTS.a, vendor: "claude" }, resolver = loadAccountResolver(f.db);
+    const days = [0, 1].map(i => ({ subject: "p:example", day: new Date(start + i * day).toISOString().slice(0, 10),
+      amount: "1.125", calls: 2, tokens: 90, incomplete: false }));
+    const query = f.db.query.bind(f.db);
+    let reads = 0;
+    f.db.query = ((sql: string) => { reads++; return query(sql); }) as typeof f.db.query;
+    const result = readPlanPeriodsUsage(f.db, f.rates, resolver, account, [stretch(0, "first", 1), stretch(1, "second", 2)], days);
+    expect(result.map(period => period.groups.get("p:example"))).toEqual(days.map(() => ({ tokens: 90, calls: 2, api_usd: 1.125 })));
+    expect(reads).toBe(0);
+  } finally { f.teardown(); }
+});
+
 test("x1, x5, x20 and Free each use the project's traffic share in that same dated period", () => {
   const pieces = [stretch(0, "pro", 10), stretch(1, "max-5x", 50), stretch(2, "max-20x", 200), stretch(3, "free", 0)];
   const traffic = [usage(9, 1), usage(1, 9), usage(2, 8), usage(50, 50)];

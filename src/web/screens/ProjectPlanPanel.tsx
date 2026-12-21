@@ -11,11 +11,16 @@ function missingReason(reason:string,t:(en:string,pl:string)=>string):string {
     multiplier_missing:['No official multiplier','Brak oficjalnego mnożnika'],no_vendor_traffic:['No traffic for this vendor','Brak ruchu tego dostawcy'],attribution_missing:['Some traffic has no dated account attribution','Część ruchu nie ma datowanego przypisania do konta']};
   return messages[reason]?t(...messages[reason]):t('No compatible capacity measurement','Brak zgodnego pomiaru pojemności');
 }
-export function ProjectPlanPanel({initialProject=''}:{initialProject?:string}={}){
+export function ProjectPlanPanel({
+  initialProject = '',
+  visible = true,
+  projectRevision = 0,
+}: { initialProject?: string; visible?: boolean; projectRevision?: number } = {}) {
   const {t}=useI18n(),[project,setProject]=useState(initialProject),[plans,setPlans]=useState<string[]>([]),[mode,setMode]=useState('historical');
   const hidden=usePrivacy();
-  const state=useAsync(signal=>api.projectPlan(project||undefined,plans,signal),[project,plans.join(',')]);
+  const state=useAsync(signal=>api.projectPlan(project||undefined,plans,signal),[project,plans.join(','),projectRevision]);
   useEffect(()=>{if(!state.data?.preparing&&!state.data?.stale)return;const timer=setTimeout(state.reload,3000);return()=>clearTimeout(timer)},[state.data,state.reload]);
+  if (!visible) return null;
   if(!state.data)return state.error?<ErrorState message={state.error} onRetry={state.reload}/>:<LoadingCard label={t('Preparing project choices','Przygotowywanie projektów')}/>;
   const data=state.data;
   return <Card><CardTitle title={t('Project on a chosen plan','Projekt na wybranym planie')} right={<HelpDot label={t('About project estimates','O szacunkach projektu')}>

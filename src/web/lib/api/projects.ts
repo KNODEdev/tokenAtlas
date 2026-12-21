@@ -24,6 +24,7 @@ export interface ApiProject extends ProjectAgg {
 }
 export interface ProjectsResponse {
   projects: ApiProject[];
+  unassigned_directories?: number;
   unassigned: ProjectAgg & { vendors: Record<string, ProjectAgg> };
   file: string;
 }

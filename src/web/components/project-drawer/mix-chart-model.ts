@@ -2,11 +2,11 @@ import { useMemo } from "react";
 import type { CalendarGranularity, RepoBucketPoint } from "../../lib/api";
 import type { I18nValue } from "../../lib/i18n";
 import { translate } from "../../lib/i18n";
-import { calendarDateLabels } from "../../lib/chart-dates";
 import { duration, full } from "../../lib/format";
 import { formatQty, formatMoney, MONEY_LABEL } from "../../lib/mixFormat";
 import type { PlanUnit } from "../../lib/planUnits";
 import { spacedTicks } from "../WindowBarChart";
+import { bucketAxisLabels, bucketTitle, plotFrame, valueAxis } from "./chart-axis";
 import { hours } from "./format";
 
 type SubDollars = { api_usd: number; billed_usd: number | null };
@@ -153,12 +153,9 @@ export function useProjectMixModel(
     (p) => uncoveredSeries(p.bucket, seriesIds, vendorCoverage, vendorBySub).length > 0,
   );
   if (points.length === 0) return null;
-  const W = 100;
-  const H = 180;
-  const padTop = 8;
-  const padBottom = 22;
-  const plotH = H - padTop - padBottom;
-  const limitY = padTop + plotH * (1 - 100 / maxPct);
+  const H = 210;
+  const frame = plotFrame(chartWidth, H, points.length);
+  const { left, right, top: padTop, bottom, plotH, slot, barW } = frame;
   const maxBilled = Math.max(
     ...points.map((p) => {
       const memberSum = Object.values(p.by_sub ?? {}).reduce((sum, v) => sum + (valueOf(v) ?? 0), 0);
@@ -168,25 +165,22 @@ export function useProjectMixModel(
     }),
     0.01
   );
-  const maxSeconds = Math.max(...points.map((p) => p.active_seconds || 0), 1);
-  const slot = W / points.length;
-  const barW = Math.max(slot * 0.65, 0.7);
-  const linePts = points
-    .map((p, i) => {
-      const x = i * slot + slot / 2;
-      const y = padTop + plotH * (1 - (p.active_seconds || 0) / maxSeconds);
-      return `${x.toFixed(2)},${y.toFixed(2)}`;
-    })
-    .join(" ");
-  const dateLabels = calendarDateLabels(points.map(point => point.bucket), locale);
-  const keptDates = spacedTicks(dateLabels.map((text, index) => ({ text, center: (index + 0.5) * chartWidth / points.length })));
-  const hoveredPoint = hoverIdx != null ? points[hoverIdx] : null;
-  const hoveredUncovered = hoveredPoint
-    ? uncoveredSeries(hoveredPoint.bucket, seriesIds, vendorCoverage, vendorBySub)
-    : [];
+  const axis = pctMode ? valueAxis(maxPct) : valueAxis(maxBilled);
+  const scaleTop = axis.top;
+  const yOf = (value: number) => bottom - (plotH * value) / scaleTop;
+  const tickLabel = (value: number) => pctMode
+    ? `${formatQty(value)}%`
+    : `$${value.toLocaleString(locale, { maximumFractionDigits: Number.isInteger(value) ? 0 : 2 })}`;
+  // Hidden values keep the grid but drop the figures that would reveal amounts.
+  const yTicks = axis.ticks.map((value) => ({ y: yOf(value), label: hideValues ? null : tickLabel(value) }));
+  const limitY = yOf(100);
+  const dateLabels = bucketAxisLabels(points.map(point => point.bucket), granularity, locale);
+  const keptDates = spacedTicks(dateLabels.map((text, index) => ({ text, center: frame.center(index) })));
+  // A figure over each bar only while the columns are wide enough to hold it.
+  const showTotals = !hideValues && !pctMode && slot >= 46;
 
   const buckets = points.map((p, i) => {
-    const x = i * slot + (slot - barW) / 2;
+    const x = left + i * slot + (slot - barW) / 2;
     const uncovered = uncoveredSeries(p.bucket, seriesIds, vendorCoverage, vendorBySub);
     const incomplete = pctMode ? p.api_complete === false : pointIncomplete(p);
     const bars: PlotBar[] = [];
@@ -195,24 +189,25 @@ export function useProjectMixModel(
     let incompleteY: number;
     let incompleteHeight: number;
     let showIncomplete: boolean;
+    let total: number | null = null;
     if (pctMode) {
       const bw = barW / Math.max(pctSeries.length, 1);
       const values = pctSeries.map((id, j) => ({ id, j, pct: pctOf(id, p) ?? 0 })).filter((b) => b.pct > 0);
       const tallest = Math.max(0, ...values.map((b) => b.pct));
       const listed = [...new Set([...seriesIds, ...Object.keys(p.by_sub ?? {})])];
       for (const b of values) {
-        const h = (plotH * b.pct) / maxPct;
+        const h = (plotH * b.pct) / scaleTop;
         bars.push({ id: b.id, pct: b.pct, single: capacityOf(b.id)!.basis === "single",
-          x: x + b.j * bw, y: padTop + plotH - h, width: Math.max(bw * 0.9, 0.3), height: Math.max(h, 0.1) });
+          x: x + b.j * bw, y: bottom - h, width: Math.max(bw * 0.9, 1), height: Math.max(h, 0.5) });
       }
       tooltip = `${p.bucket}${hideValues ? `\n${t("values hidden", "liczby ukryte")}` : ""}${incomplete ? `\n${t("incomplete", "niepełne")}` : ""}\n\n${t("Subscriptions", "Subskrypcje")}:\n` +
                   listed.map((id) => (uncovered.includes(id) && !p.by_sub?.[id] ? `  ${nameOf(id)}: ${t("no data", "brak danych")}` : pctLine(id, p))).join("\n");
       hasStack = bars.length > 0;
-      incompleteY = padTop + plotH - (plotH * tallest) / maxPct;
-      incompleteHeight = (plotH * tallest) / maxPct;
+      incompleteY = bottom - (plotH * tallest) / scaleTop;
+      incompleteHeight = (plotH * tallest) / scaleTop;
       showIncomplete = incomplete && bars.length > 0;
     } else {
-      let currentY = padTop + plotH;
+      let currentY = bottom;
       const members = sortSubDollars(Object.entries(p.by_sub ?? {}));
       const knownBars = members.filter((entry): entry is [string, SubDollars] => (valueOf(entry[1]) ?? 0) > 0);
       const stackBaseY = currentY;
@@ -244,24 +239,50 @@ export function useProjectMixModel(
                      (memberLines ? `\n\n${t("Subscriptions", "Subskrypcje")}:\n` + memberLines : "");
       if (knownBars.length > 0) {
         for (const [k, v] of knownBars) {
-          const h = (plotH * (valueOf(v) ?? 0)) / maxBilled;
+          const h = (plotH * (valueOf(v) ?? 0)) / scaleTop;
           currentY -= h;
-          bars.push({ id: k, pct: null, single: false, x, y: currentY, width: barW, height: Math.max(h, 0.1) });
+          bars.push({ id: k, pct: null, single: false, x, y: currentY, width: barW, height: Math.max(h, 0.5) });
         }
+        total = knownBars.reduce((sum, [, v]) => sum + (valueOf(v) ?? 0), 0);
       } else if ((pointValue(p) ?? 0) > 0) {
-        const h = (plotH * (pointValue(p) ?? 0)) / maxBilled;
+        const h = (plotH * (pointValue(p) ?? 0)) / scaleTop;
         currentY -= h;
-        bars.push({ id: null, pct: null, single: false, x, y: currentY, width: barW, height: Math.max(h, 0.1) });
+        bars.push({ id: null, pct: null, single: false, x, y: currentY, width: barW, height: Math.max(h, 0.5) });
+        total = pointValue(p);
       }
-      incompleteY = hasStack ? currentY : padTop + plotH - 2;
+      incompleteY = hasStack ? currentY : bottom - 2;
       incompleteHeight = hasStack ? stackBaseY - currentY : 2;
       showIncomplete = incomplete;
     }
+    const barTop = bars.length ? Math.min(...bars.map((bar) => bar.y)) : bottom;
     return { point: p, index: i, x, barW, bars, incomplete, uncovered, tooltip, hasStack,
+      slotX: left + i * slot, slot, center: frame.center(i),
+      totalLabel: showTotals && total != null && total > 0 ? { text: formatMoney(total), y: barTop - 6 } : null,
+      date: keptDates[i] ? dateLabels[i]! : null,
       incompleteRect: showIncomplete ? { y: incompleteY, height: incompleteHeight } : null };
   });
-  const timeDots = points.map((p, i) => ({ bucket: p.bucket,
-    cx: i * slot + slot / 2, cy: padTop + plotH * (1 - (p.active_seconds || 0) / maxSeconds) }));
+  // Structured read-out for the floating hover card: one row per subscription in the hovered period.
+  const hoverRows = (p: RepoBucketPoint) => {
+    const uncovered = uncoveredSeries(p.bucket, seriesIds, vendorCoverage, vendorBySub);
+    if (pctMode) {
+      return [...new Set([...seriesIds, ...Object.keys(p.by_sub ?? {})])].map((id) => {
+        const unit = capacityOf(id);
+        const missing = uncovered.includes(id) && !p.by_sub?.[id];
+        return { id, name: nameOf(id),
+          value: missing ? t("no data", "brak danych") : !unit ? t("no measurement", "brak pomiaru") : formatPct(pctOf(id, p) ?? 0),
+          muted: missing || !unit };
+      });
+    }
+    const members = sortSubDollars(Object.entries(p.by_sub ?? {}));
+    const memberIds = new Set(members.map(([k]) => k));
+    return [
+      ...members.map(([id, v]) => ({ id, name: nameOf(id),
+        value: uncovered.includes(id) ? t("no data", "brak danych") : valueOf(v) == null ? "—" : formatMoney(valueOf(v)),
+        muted: uncovered.includes(id) || valueOf(v) == null })),
+      ...uncovered.filter((id) => !memberIds.has(id)).map((id) => ({ id, name: nameOf(id), value: t("no data", "brak danych"), muted: true })),
+    ];
+  };
+  const hoveredPoint = hoverIdx != null ? points[hoverIdx] ?? null : null;
   const legend = {
     pctMode, totalsIncomplete, anyUncovered,
     rows: activeSubs.slice(0, 6).map(([id, value]) => {
@@ -274,10 +295,11 @@ export function useProjectMixModel(
   };
   return {
     heading: { pctMode, shownTitle, measureLabel },
-    plot: { pctMode, W, H, padTop, plotH, limitY, linePts, timeDots, buckets },
-    axis: { dateLabels, keptDates },
-    hover: hoveredPoint ? { point: hoveredPoint, amount: pointValue(hoveredPoint),
-      incomplete: pointIncomplete(hoveredPoint), uncovered: hoveredUncovered, measureLabel } : null,
+    plot: { pctMode, W: chartWidth, H, left, right, padTop, bottom, plotH, limitY, yTicks, buckets },
+    hover: hoveredPoint ? { point: hoveredPoint, label: bucketTitle(hoveredPoint.bucket, granularity, locale),
+      x: frame.center(hoverIdx!) / chartWidth, amount: pctMode ? null : pointValue(hoveredPoint),
+      incomplete: pctMode ? hoveredPoint.api_complete === false : pointIncomplete(hoveredPoint),
+      rows: hoverRows(hoveredPoint), measureLabel } : null,
     legend,
   };
 }

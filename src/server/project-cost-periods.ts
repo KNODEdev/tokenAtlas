@@ -36,10 +36,9 @@ function readPlanPeriodRows(db: Database, rates: RateCard, resolver: AccountReso
         amount: planned.value ?? rational(0n), incomplete: planned.value === null });
     }
   } else {
-    // Stored source days can use an offset spelling; clip the adjacent lexical days at the exact UTC instants.
+    // The shared ledger normalizes instants to UTC before publishing its day sums.
     const rows = readRegisterDays(db, usageLedgerScope(account.vendor), account.vendor, resolver, {
-      since: new Date(stretch.fromMs - 86_400_000).toISOString().slice(0, 10),
-      until: new Date(stretch.untilMs + 86_400_000 - 1).toISOString().slice(0, 10),
+      since: from.slice(0, 10), until: new Date(stretch.untilMs - 1).toISOString().slice(0, 10),
       within: { from: stretch.fromMs, until: stretch.untilMs }, account: account.id.toLowerCase(),
     });
     for (const row of rows) {
@@ -81,10 +80,10 @@ export function readPlanPeriodsUsage(db: Database, rates: RateCard, resolver: Ac
   if (!stretches.length) return [];
   const rows = sourceRows ?? readPlanPeriodRows(db, rates, resolver, account, { fromMs: stretches[0]!.fromMs, untilMs: stretches.at(-1)!.untilMs });
   const day = 86_400_000;
-  // Lexical MIN/MAX timestamps do not bound chronology when source offsets differ.
-  // A source/pricing day can touch either adjacent UTC day; only its proven envelope is safe whole.
+  // Only Codex pricing days can overlap adjacent UTC dates. Shared-ledger days are already UTC.
+  const margin = account.vendor === "codex" ? day : 0;
   const dated = rows.map(row => {
-    const from = Date.parse(row.day) - day, until = from + 3 * day;
+    const start = Date.parse(row.day), from = start - margin, until = start + day + margin;
     if (!Number.isFinite(from)) throw new Error("Invalid stored project day");
     return { row, key: JSON.stringify([row.day, row.subject]), from, until,
       period: stretches.findIndex(piece => piece.fromMs <= from && until <= piece.untilMs) };

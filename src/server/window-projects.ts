@@ -7,7 +7,8 @@ import { decodeCounts, decodeQuality, decodeTokens } from "../db/usage-price-mea
 import { usageLedgerReadiness, usageLedgerScope } from "../db/usage-ledger-read";
 import { SubscriptionFactsPending } from "../db/subscription-facts";
 import { DecimalSum } from "../shared/decimal-amount";
-import { ledgerProviderOf, TOKEN_BUCKETS } from "./subscription-accounting-adapters";
+import { TOKEN_BUCKETS } from "./subscription-accounting-adapters";
+import { providerOfSubscription } from "./report-subscriptions";
 import { readOwnedLedgerHours, sumTokens } from "./ledger-sums";
 import { isAccountingDay } from "./codex-accounting-pricing";
 import { currentProjectRules } from "../projects/rules-now";
@@ -30,10 +31,7 @@ export function windowProjectsRequest(url: URL) {
   return { account, from, until };
 }
 export function windowProjectsProvider(ctx: Context, account: string): string | null {
-  const subscription = ctx.accounts.subscriptions.find(row => row.id.toLowerCase() === account.replace(/::business$/, ""));
-  if (!subscription) return null;
-  const vendor = (subscription.vendor || "codex").toLowerCase();
-  return ["codex", "openai"].includes(vendor) ? "codex" : ledgerProviderOf(vendor)?.id ?? null;
+  return providerOfSubscription(ctx, account.replace(/::business$/i, ""));
 }
 const empty = (): WindowProjectMeasures => ({ calls: 0, tokens: 0, api_usd: null, unpriced_calls: 0, invalid_calls: 0, approximate_calls: 0, unknown_mode_tokens: 0 });
 const count = (value: number) => {

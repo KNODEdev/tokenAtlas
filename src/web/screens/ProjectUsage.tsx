@@ -16,6 +16,7 @@ import { Controls, sinceOf, useUtcNowMs } from "./project-usage/Controls";
 import { HowWeCount, ProjectTiles } from "./project-usage/ProjectUsageSummary";
 import { SubjectRowView } from "./project-usage/SubjectRowView";
 import { MergeBar } from "./project-usage/MergeBar";
+import { NoMatchingProjects, ProjectSearch, useProjectSearch } from "./projects/ProjectSearch";
 import "./History.css";
 import "./Projects.css";
 
@@ -31,10 +32,14 @@ const SORT_DEFS: Array<{ value: SortKey; en: string; pl: string }> = [
   { value: "share", en: "Plan-cost share", pl: "Udział w koszcie" },
 ];
 export function ProjectUsage({
+  visible = true,
+  projectRevision = 0,
   projects = [],
   cards = [],
   onChanged,
 }: {
+  visible?: boolean;
+  projectRevision?: number;
   projects?: ApiProject[];
   cards?: RosterCard[];
   onChanged?: () => void;
@@ -51,12 +56,12 @@ export function ProjectUsage({
   const nowMs = useUtcNowMs();
   const since = sinceOf(range, nowMs);
   const list = useAsync(
-    () => api.subjects({ idle_gap: settledGap, since }),
-    [settledGap, since],
+    signal => api.subjects({ idle_gap: settledGap, since }, signal),
+    [settledGap, since, projectRevision],
   );
   const costState = useAsync<GeneratedProjectCost>(
     async signal => ({ generation: mutationGeneration, payload: await api.projectCost({ since }, signal) }),
-    [since, mutationGeneration],
+    [since, mutationGeneration, projectRevision],
   );
   const cost = costForRequest(costState, { generation: mutationGeneration, since });
   const costLoading = cost == null && costState.error == null;
@@ -75,6 +80,12 @@ export function ProjectUsage({
     () => allRows.filter((r) => !(r.kind === "project" && isBucket(r.id))),
     [allRows],
   );
+  // Filtering affects only the table. Preserve the full report, bar scale and merge selection.
+  const { matches, query, setQuery } = useProjectSearch(rows);
+  const maxApi = useMemo(() => rows.reduce(
+    (max, row) => Math.max(max, costOf.api.get(subjectKey(row)) ?? 0), 0.01,
+  ), [rows, costOf]);
+  const totalSeconds = useMemo(() => allRows.reduce((sum, row) => sum + (row.session_seconds ?? row.active_seconds), 0), [allRows]);
   const liveDrawer = useMemo(() => {
     if (!drawerRef || !listData) return null;
     return listData.subjects.find((r) => r.kind === drawerRef.kind && r.id === drawerRef.id) ?? null;
@@ -96,7 +107,11 @@ export function ProjectUsage({
     });
   // The ranking scrolls on its own down to the window's bottom edge instead of stopping at a fixed height.
   const ranking = useRef<HTMLDivElement>(null);
-  const rankingHeight = useFillHeight(ranking, [listData != null, rows.length, pickedRows.length > 0, costLoading]);
+  const rankingHeight = useFillHeight(ranking, [visible, listData != null, matches.length, pickedRows.length > 0, costLoading]);
+  useEffect(() => {
+    if (ranking.current) ranking.current.scrollTop = 0;
+  }, [query]);
+  if (!visible) return null;
   if (list.error) return <ErrorState message={list.error} onRetry={list.reload} />;
   const controls = <Controls range={range} setRange={setRange} idleGap={idleGap} setIdleGap={setIdleGap} pending={gapPending} />;
   if (!listData) {
@@ -107,8 +122,6 @@ export function ProjectUsage({
       </div>
     );
   }
-  const maxApi = Math.max(...rows.map((r) => costOf.api.get(subjectKey(r)) ?? 0), 0.01);
-  const totalSeconds = allRows.reduce((a, r) => a + (r.session_seconds ?? r.active_seconds), 0);
   return (
     <div className="projects">
       {controls}
@@ -125,6 +138,7 @@ export function ProjectUsage({
           <CardTitle
             title={`${t("Ranking", "Ranking")} · ${rows.length} ${countLabel(t, rows.length, "item", "items", "pozycja", "pozycje", "pozycji")}`}
             right={<div className="ui-toolbar">
+              <ProjectSearch query={query} setQuery={setQuery} found={matches.length} total={rows.length} />
               <Tabs value={sortKey} onChange={setSortKey} options={SORT_DEFS.map((sort) => ({ value: sort.value, label: t(sort.en, sort.pl) }))} />
               <HowWeCount cost={cost} />
             </div>}
@@ -157,6 +171,8 @@ export function ProjectUsage({
               )}
             />
           </div>
+        ) : matches.length === 0 ? (
+          <NoMatchingProjects clear={() => setQuery("")} />
         ) : (
           <div className="projects-ranking" ref={ranking} style={rankingHeight ? { maxHeight: rankingHeight } : undefined}>
             <DataTable tableId="ProjectUsage:0">
@@ -179,7 +195,7 @@ export function ProjectUsage({
                 </TableRow>
               </thead>
               <tbody>
-                {rows.map((r) => {
+                {matches.map((r) => {
                   const key = `${r.kind}:${r.id}`;
                   return (
                     <SubjectRowView

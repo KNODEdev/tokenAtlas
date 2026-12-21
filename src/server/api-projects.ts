@@ -144,7 +144,11 @@ interface ProjectAgg {
 export function handleProjects(ctx: AppContext): Response {
   const cfg = loadProjects();
   const byProject = new Map<string, Record<string, ProjectAgg>>();
-  for (const row of readLedgerTotals(ctx.sqlite, ["claude", "codex", "opencode"], "project_id")) {
+  const directories = new Set<string>();
+  const totals = readLedgerTotals(ctx.sqlite, ["claude", "codex", "opencode"], "project_id", (vendor, place) => {
+    directories.add(directoryKey(vendor, directoryStore(ctx, vendor, place.home), place.cwd, place.project));
+  });
+  for (const row of totals) {
     const key = row.key ?? "";
     const vendors = byProject.get(key) ?? {};
     const current = vendors[row.vendor] ?? { calls: 0, tokens: 0, first_ts: row.first_ts, last_ts: row.last_ts };
@@ -172,11 +176,15 @@ export function handleProjects(ctx: AppContext): Response {
   return Response.json({
     projects: cfg.projects.map((p) => ({ ...p, ...summarise(p.id) })),
     unassigned: summarise(null),
+    unassigned_directories: directories.size,
     file: "projects.json",
   });
 }
 
-const SUBJECT_SEP = String.fromCharCode(0);
+const directoryKey = (vendor: string, store: string, cwd: string | null, project: string | null) =>
+  [vendor, store, cwd ?? "", project ?? ""].join("\u0000");
+const directoryStore = (ctx: AppContext, vendor: string, home: string | null) =>
+  (vendor === "codex" ? ctx.homeToSubId.get(normPath(home ?? "")) : undefined) ?? home ?? "";
 
 interface UnassignedRow {
   vendor: string;
@@ -224,14 +232,11 @@ export function handleProjectsRows(ctx: AppContext, url: URL): Response {
   const sums = readLedgerSums(ctx.sqlite, { vendors: ["claude", "codex", "opencode"], grain: "day", includeIdentity: true });
   const accountIds = projectRowAccountLookup(ctx, sums.map(row => row.vendor));
   const rows: UnassignedRow[] = sums.filter(row => row.project_id === pid)
-    .map(row => ({ vendor: row.vendor, store: row.home ?? "", account_ids: accountIds(row), cwd: row.cwd,
+    .map(row => ({ vendor: row.vendor, store: directoryStore(ctx, row.vendor, row.home), account_ids: accountIds(row), cwd: row.cwd,
       project: row.project, calls: row.calls, tokens: sumTokens(row).gross, first_ts: row.first_ts, last_ts: row.last_ts }));
-  for (const r of rows) {
-    if (r.vendor === "codex") r.store = ctx.homeToSubId.get(normPath(r.store)) ?? r.store;
-  }
   const merged = new Map<string, UnassignedRow>();
   for (const r of rows) {
-    const key = [r.vendor, r.store, r.cwd ?? "", r.project ?? ""].join(SUBJECT_SEP);
+    const key = directoryKey(r.vendor, r.store, r.cwd, r.project);
     const cur = merged.get(key);
     if (!cur) {
       merged.set(key, { ...r });

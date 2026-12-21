@@ -34,24 +34,23 @@ const props = {
 test("unit switching, hover, hiding values and language changes share the mounted chart's state", async () => {
   setLanguage("en");
   const dom = installTestDom(), root = createRoot(dom.host as unknown as Element);
-  const chart = () => dom.host.children[0]!;
-  const summary = () => chart().children[1]!.textContent;
+  const summary = () => nodes(dom.host).find(node => node.getAttribute("data-chart-tip") != null)?.textContent ?? "";
   const button = (label: string) => nodes(dom.host).find(node => node.tagName === "BUTTON" && node.textContent === label)!;
   try {
     await act(async () => root.render(<ProjectMixChart {...props} />));
-    const dollarBuckets = nodes(dom.host).filter(node => node.tagName === "G" && node.children.some(child => child.tagName === "TITLE"));
+    const dollarBuckets = nodes(dom.host).filter(node => node.getAttribute("data-bucket") != null);
     await invoke(dollarBuckets[0]!, "onMouseEnter");
-    expect(summary()).toContain("2026-08-03");
+    expect(summary()).toContain("week of Aug 3, 2026");
     expect(summary()).toContain("$5.00");
     expect(summary()).toContain("1h 00m");
     expect(summary()).not.toContain("2h 00m");
 
     await invoke(button("% of window limit"), "onClick");
     expect(nodes(dom.host).filter(node => node.getAttribute("data-pct-bucket") != null)).toHaveLength(2);
-    expect(summary()).toContain("2026-08-03");
+    expect(summary()).toContain("week of Aug 3, 2026");
     const second = nodes(dom.host).find(node => node.getAttribute("data-pct-bucket") === "2026-08-10")!;
     await invoke(second, "onMouseEnter");
-    expect(summary()).toContain("2026-08-10");
+    expect(summary()).toContain("week of Aug 10, 2026");
     expect(summary()).toContain("30m");
 
     await act(async () => root.render(<ProjectMixChart {...props} hideValues initialUnit="usd" />));
@@ -65,7 +64,7 @@ test("unit switching, hover, hiding values and language changes share the mounte
     expect(summary()).toContain("liczby ukryte");
     await act(async () => root.render(<ProjectMixChart {...props} />));
     expect(summary()).toContain("Czas");
-    expect(summary()).toContain("2026-08-10");
+    expect(summary()).toContain("tydzień od 10");
     await invoke(nodes(dom.host).find(node => node.tagName === "SVG")!, "onMouseLeave");
     expect(summary()).toBe("");
   } finally {
@@ -86,7 +85,7 @@ test("an empty or replaced series keeps the selected unit and resolves hover aga
     expect(dom.host.textContent).toContain("No data in this range");
     await act(async () => root.render(<ProjectMixChart {...props} points={[points[0]!]} />));
     expect(nodes(dom.host).find(node => node.textContent === "% of window limit" && node.tagName === "BUTTON")!.getAttribute("aria-pressed")).toBe("true");
-    expect(dom.host.children[0]!.children[1]!.textContent).toBe("");
+    expect(nodes(dom.host).some(node => node.getAttribute("data-chart-tip") != null)).toBe(false);
     expect(nodes(dom.host).filter(node => node.getAttribute("data-pct-bucket") != null)).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());

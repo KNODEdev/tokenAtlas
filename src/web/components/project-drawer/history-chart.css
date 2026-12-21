@@ -1,0 +1,38 @@
+/* Project drawer history charts (Timeline → Charts): value axis, figures over bars and a floating read-out. */
+.phc-plot { position: relative; }
+.phc-svg { display: block; overflow: visible; }
+.phc-grid { stroke: var(--line); stroke-dasharray: 3 3; }
+.phc-axis { stroke: var(--line2); }
+.phc-tick { font-family: var(--font-figure); font-size: var(--fs-2); fill: var(--muted); }
+.phc-date { font-family: var(--font-figure); font-size: var(--fs-2); fill: var(--muted); }
+.phc-total { font-family: var(--font-figure); font-size: var(--fs-2); fill: var(--text); }
+.phc-note { font-family: var(--font-sans); font-size: var(--fs-2); fill: var(--muted); }
+.phc-column { cursor: pointer; }
+.phc-column-hit { fill: transparent; }
+.phc-column.is-on .phc-column-hit { fill: var(--raised); }
+.phc-segment { stroke: var(--surface); stroke-width: 1; }
+
+.phc-tip {
+  position: absolute; top: var(--s-2); z-index: 5; min-width: 220px; max-width: 340px; pointer-events: none;
+  padding: var(--s-5) var(--s-6); background: var(--surface); border: 1px solid var(--pencil); border-radius: var(--r-card);
+  box-shadow: var(--shadow); font-size: var(--fs-3); line-height: 1.55;
+}
+.phc-tip-head { font-weight: var(--fw-semibold); color: var(--text); margin-bottom: var(--s-2); }
+.phc-tip-row { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-6); color: var(--text); }
+.phc-tip-row > span:first-child { display: inline-flex; align-items: center; gap: var(--s-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phc-tip-row > span:last-child { font-family: var(--font-figure); white-space: nowrap; }
+.phc-tip-row.is-muted { color: var(--muted); }
+.phc-tip-row.is-total { border-top: var(--rule); margin-top: var(--s-2); padding-top: var(--s-2); font-weight: var(--fw-semibold); }
+.phc-tip-flag { color: var(--warn); font-weight: var(--fw-regular); margin-left: var(--s-2); font-family: var(--font-sans); }
+
+.phc-swatch { display: inline-block; flex: 0 0 10px; width: 10px; height: 10px; border-radius: var(--r-dot); }
+.phc-swatch.is-incomplete { background: transparent; outline: 1px dashed var(--warn); outline-offset: -1px; }
+.phc-swatch.is-uncovered { background: transparent; outline: 1px dotted var(--faint); outline-offset: -1px; }
+
+.phc-legend {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3) var(--s-8);
+  margin-top: var(--s-5); padding-top: var(--s-4); border-top: var(--rule); font-size: var(--fs-3);
+}
+.phc-legend-item { display: inline-flex; align-items: center; gap: var(--s-3); color: var(--text); }
+.phc-legend-item.is-key { color: var(--muted); }
+.phc-legend-value { font-family: var(--font-figure); color: var(--muted); }

@@ -2,151 +2,71 @@ import { useI18n } from "../../lib/i18n";
 import { compact, duration } from "../../lib/format";
 import { formatMoney } from "../../lib/mixFormat";
 import { EstimateTag } from "../ui";
+import { ChartTip, type ChartTipRow } from "./ChartTip";
 import { hours, MASK } from "./format";
 import { formatPct, type ProjectMixModel } from "./mix-chart-model";
 
-export function ProjectMixHover({ hover, hideValues, idleGap }: {
+export function ProjectMixHover({ hover, hideValues, colorOf }: {
   hover: ProjectMixModel["hover"];
   hideValues: boolean;
-  idleGap: number;
+  colorOf: (id: string) => string;
 }) {
   const { t } = useI18n();
-  const hoveredPoint = hover?.point ?? null;
-  const hoveredUncovered = hover?.uncovered ?? [];
-  const measureLabel = hover?.measureLabel;
-  return (
-    <div style={{ marginBottom: 8 }}>
-      <div style={{ minWidth: 0 }}>
-        {hoveredPoint ? (
-          <div
-            className="mono"
-            style={{
-              fontSize: "var(--fs-3)",
-              padding: "var(--s-2) var(--s-4)",
-              background: "var(--sunk)",
-              borderRadius: "var(--r-chip)",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: 8,
-            }}
-          >
-            <span style={{ fontWeight: 600, color: "var(--text)" }}>{hoveredPoint.bucket}</span>
-            {hideValues ? (
-              <span style={{ color: "var(--faint)" }}>{t("values hidden", "liczby ukryte")}</span>
-            ) : (
-              <>
-                <span>
-                  {measureLabel}: <strong>{formatMoney(hover!.amount)}</strong>
-                  {hover!.incomplete && (
-                    <span data-billed-incomplete="" style={{ color: "var(--warn)", marginLeft: 6 }}>
-                      {t("incomplete", "niepełne")}
-                    </span>
-                  )}
-                  {hoveredUncovered.length > 0 && (
-                    <span data-uncovered="" style={{ color: "var(--muted)", marginLeft: 6 }}>
-                      {t("no data", "brak danych")}
-                    </span>
-                  )}
-                </span>
-                <span style={{ color: "var(--warn)" }} title={`${t("Estimated active time", "Szacowany czas aktywny")} (${t("threshold", "próg")} ${idleGap} min)`}>
-                  {t("Time", "Czas")}: <strong>≈ {duration(hours(hoveredPoint.active_seconds))}</strong>
-                  <span style={{ fontSize: "var(--fs-2)", color: "var(--faint)", marginLeft: 3 }}>({idleGap}m)</span>
-                </span>
-                <span style={{ color: "var(--faint)" }}>{compact(hoveredPoint.tokens)} {t("tokens", "tok")}</span>
-              </>
-            )}
-          </div>
-        ) : (
-          <div style={{ height: 26 }} />
-        )}
-      </div>
-    </div>
-  );
+  if (!hover) return null;
+  const { point, rows, amount, incomplete } = hover;
+  const flag = incomplete ? <span data-billed-incomplete="" className="phc-tip-flag">{t("incomplete", "niepełne")}</span> : null;
+  const tipRows: ChartTipRow[] = [
+    ...rows.map((row) => ({ key: row.id, label: row.name, color: colorOf(row.id), muted: row.muted, value: hideValues ? MASK : row.value })),
+    ...(amount !== null
+      ? [{ key: "total", total: true, label: <>{t("Total", "Razem")}{flag}</>, value: hideValues ? MASK : formatMoney(amount) }]
+      : flag ? [{ key: "total", total: true, label: flag, value: "" }] : []),
+    { key: "time", muted: true, label: t("Active time", "Czas aktywny"), value: hideValues ? MASK : `≈ ${duration(hours(point.active_seconds))}` },
+    { key: "tokens", muted: true, label: t("Tokens", "Tokeny"), value: hideValues ? MASK : compact(point.tokens) },
+  ];
+  return <ChartTip at={hover.x} title={hideValues ? <>{hover.label} <span className="ui-missing">· {t("values hidden", "liczby ukryte")}</span></> : hover.label} rows={tipRows} />;
 }
 
-export function ProjectMixLegend({ legend, hideValues, idleGap, colorOf }: {
+export function ProjectMixLegend({ legend, hideValues, colorOf }: {
   legend: ProjectMixModel["legend"];
   hideValues: boolean;
-  idleGap: number;
   colorOf: (id: string) => string;
 }) {
   const { t } = useI18n();
   const { pctMode, totalsIncomplete, anyUncovered } = legend;
   return (
-    <div
-      style={{
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        gap: "6px 14px",
-        marginTop: "var(--s-5)",
-        paddingTop: "var(--s-4)",
-        borderTop: "var(--rule)",
-        fontSize: "var(--fs-3)",
-      }}
-    >
-      {legend.rows.map(({ id: k, name, amount, uncovered, unit, capacity, peakPct }) => (
-        <div key={k} data-legend-sub={k} style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          <span
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: "var(--r-bar)",
-              background: colorOf(k),
-              display: "inline-block",
-              outline:
-                amount == null
-                  ? "1px dashed var(--warn)"
-                  : uncovered
-                    ? "1px dotted var(--faint)"
-                    : undefined,
-            }}
-          />
-          <span style={{ color: "var(--text)" }}>{name}</span>
+    <div className="phc-legend">
+      {legend.rows.map(({ id: k, name, amount, unit, capacity, peakPct }) => (
+        <div key={k} data-legend-sub={k} className="phc-legend-item">
+          <span className="phc-swatch" style={{ background: colorOf(k) }} />
+          <span>{name}</span>
           {pctMode ? (
             capacity == null ? (
               <EstimateTag title={unit?.note || t("Window capacity calibration unavailable", "Brak kalibracji pojemności okna")}>{t("no measurement", "brak pomiaru")}</EstimateTag>
             ) : (
               <>
-                <span className="mono" style={{ color: "var(--faint)" }} title={t("Highest share of one window in a single period", "Największa część jednego okna w jednym okresie")}>
+                <span className="phc-legend-value" title={t("Highest share of one window in a single period", "Największa część jednego okna w jednym okresie")}>
                   {hideValues ? MASK : `${t("peak", "szczyt")} ${formatPct(peakPct!)}`}
                 </span>
                 {capacity!.basis === "single" && <EstimateTag title={unit?.note}>{t("1 reading", "1 odczyt")}</EstimateTag>}
               </>
             )
           ) : (
-            <span className="mono" style={{ color: "var(--faint)" }}>
-              {hideValues ? MASK : formatMoney(amount)}
-            </span>
+            <span className="phc-legend-value">{hideValues ? MASK : amount == null ? t("not priced", "bez wyceny") : formatMoney(amount)}</span>
           )}
         </div>
       ))}
       {totalsIncomplete && (
-        <span data-billed-incomplete="" className="mono" style={{ color: "var(--warn)" }}>
-          {t("incomplete", "niepełne")}
+        <span data-billed-incomplete="" className="phc-legend-item is-key"
+          title={t("Some periods or subscriptions lack a complete price; their bars are outlined.", "Części okresów lub subskrypcji brakuje pełnej wyceny; ich słupki mają obrys.")}>
+          <span className="phc-swatch is-incomplete" />{t("incomplete", "niepełne")}
         </span>
       )}
       {anyUncovered && (
-        <span data-uncovered="" className="mono" style={{ color: "var(--muted)" }}>
-          {t("no data", "brak danych")}
+        <span data-uncovered="" className="phc-legend-item is-key"
+          title={t("Period before subscription data collection - this is not zero usage.", "Okres przed zbieraniem danych abonamentu — to nie jest zerowe zużycie.")}>
+          <span className="phc-swatch is-uncovered" />{t("no data", "brak danych")}
         </span>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-        <span
-          style={{
-            width: 12,
-            height: 2,
-            background: "var(--warn)",
-            display: "inline-block",
-          }}
-        />
-        <span style={{ color: "var(--warn)" }}>{t("active time", "czas aktywny")} ≈</span>
-        <span className="mono" style={{ color: "var(--faint)" }}>
-          ({t("own scale", "własna skala")}, {t("threshold", "próg")} {idleGap}m)
-        </span>
-      </div>
     </div>
   );
 }

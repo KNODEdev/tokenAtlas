@@ -11,6 +11,7 @@ import { QuestionSection, ValuesToggle } from "./project-drawer/presentation";
 import { WhatIfTable } from "./project-drawer/WhatIfTable";
 import { isAbortError, repoHistoryUrl, fetchRepoHistory, historyForRequest } from "./project-drawer/history";
 import { ProjectMixChart } from "./project-drawer/ProjectMixChart";
+import { ProjectMonthlyIncrements } from "./project-drawer/ProjectMonthlyIncrements";
 import { ProjectTimeChart } from "./project-drawer/ProjectTimeChart";
 import { useProjectDrawerCost } from "./project-drawer/drawer-cost-model";
 import { ProjectCostSummary } from "./project-drawer/ProjectCostSummary";
@@ -64,8 +65,11 @@ export function ProjectDrawer({
   const granularityChoices = granularityOptions();
   const nameOf = useMemo(() => subscriptionNameLookup(cards), [cards]);
   const [granularity, setGranularity] = useState<CalendarGranularity>("week");
+  const [timelineView, setTimelineView] = useState<"charts" | "monthly">("charts");
   const [moreColumns, setMoreColumns] = useState(false);
-  const [hideChartValues, setHideChartValues] = useState(false);
+  const [hideTimelineValues, setHideTimelineValues] = useState(false);
+  const monthly = timelineView === "monthly";
+  const historyGranularity = monthly ? "month" : granularity;
   const [tab, setTab] = useState<ProjectDrawerTab>(() => initialTab ?? readProjectDrawerTab());
   const chooseTab = useCallback((key: string) => {
     const next = PROJECT_DRAWER_TABS.find(item => item === key) ?? "summary";
@@ -89,8 +93,8 @@ export function ProjectDrawer({
   // The summary's active time reads this history too, so it loads whichever tab is open.
   useEffect(() => {
     const controller = new AbortController();
-    setHistoryState((prev) => ({ ...prev, loading: true }));
-    fetchRepoHistory(repoHistoryUrl({ subject, granularity, idleGap, since }), controller.signal)
+    setHistoryState((prev) => ({ ...prev, error: null, loading: true }));
+    fetchRepoHistory(repoHistoryUrl({ subject, granularity: historyGranularity, idleGap, since }), controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
         setHistoryState({ data, error: null, loading: false });
@@ -106,10 +110,10 @@ export function ProjectDrawer({
     return () => {
       controller.abort();
     };
-  }, [subject.kind, subject.id, granularity, idleGap, since, historyNonce]);
-  const storedHistory = historyForRequest(historyState, { subject, granularity, idleGap, since });
-  const historyPreview = useContextCompanion(storedHistory);
-  const history = historyPreview.data;
+  }, [subject.kind, subject.id, historyGranularity, idleGap, since, historyNonce]);
+  const storedHistory = historyForRequest(historyState, { subject, granularity: historyGranularity, idleGap, since });
+  const historyPreview = useContextCompanion(monthly ? null : storedHistory);
+  const history = monthly ? storedHistory : historyPreview.data;
   // Wall-clock time comes with the history of the same range and threshold; until then the KPI waits.
   const activeSeconds = history?.totals.active_seconds ?? null;
   const { summary, receipt: { lines: receiptLines, uncalibrated }, units, vendorBySub, whatIfRows, shares } = useProjectDrawerCost(
@@ -131,10 +135,20 @@ export function ProjectDrawer({
       first
       data="time"
       title={t("How did it spread over time?", "Jak to się rozkładało w czasie?")}
+      help={monthly && <HelpDot label={t("About this table", "O tej tabeli")}>
+        <HelpBlock>{t(
+          "Running totals start at the beginning of the selected range. Each row covers the part of the UTC calendar month within that range. Months without recorded data are omitted.",
+          "Sumy narastają od początku wybranego zakresu. Wiersz obejmuje część miesiąca kalendarzowego UTC w tym zakresie. Miesiące bez zarejestrowanych danych są pominięte.",
+        )}</HelpBlock>
+      </HelpDot>}
       controls={
         <>
-          <Tabs value={granularity} onChange={(v) => setGranularity(v as CalendarGranularity)} options={granularityChoices} />
-          <ValuesToggle hidden={hideChartValues} onToggle={() => setHideChartValues((v) => !v)} />
+          <Tabs value={timelineView} onChange={setTimelineView} options={[
+            { value: "charts", label: t("Charts", "Wykresy") },
+            { value: "monthly", label: t("Monthly increments", "Przyrosty miesięczne") },
+          ]} />
+          {!monthly && <Tabs value={granularity} onChange={setGranularity} options={granularityChoices} />}
+          <ValuesToggle hidden={hideTimelineValues} onToggle={() => setHideTimelineValues(v => !v)} table={monthly} />
         </>
       }
     >
@@ -142,8 +156,11 @@ export function ProjectDrawer({
         historyState.error ? (
           <ErrorState message={historyState.error} onRetry={reloadHistory} />
         ) : (
-          <LoadingCard label={`${t("Loading usage history", "Wczytuję historię zużycia")} (${granularity})...`} height={190} shape="chart" />
+          <LoadingCard label={monthly ? t("Loading monthly increments…", "Wczytuję przyrosty miesięczne…") :
+            `${t("Loading usage history", "Wczytuję historię zużycia")} (${granularity})...`} height={190} shape={monthly ? "table" : "chart"} />
         )
+      ) : monthly ? (
+        <ProjectMonthlyIncrements history={history} hideValues={hideTimelineValues} />
       ) : (
         <>
           <ProjectMixChart
@@ -156,7 +173,7 @@ export function ProjectDrawer({
             colorOf={subscriptionColor}
             nameOf={nameOf}
             idleGap={idleGap}
-            hideValues={hideChartValues}
+            hideValues={hideTimelineValues}
             units={units}
             fileName={captureFileName(subject.name, "zuzycie", granularity)}
           />
@@ -166,7 +183,7 @@ export function ProjectDrawer({
               points={history.points}
               granularity={granularity}
               idleGap={idleGap}
-              hideValues={hideChartValues}
+              hideValues={hideTimelineValues}
               fileName={captureFileName(subject.name, "czas", granularity)}
             />
           )}
@@ -322,8 +339,12 @@ export function ProjectDrawer({
               {subject.name}
             </div>
             {subject.kind === "project" && subject.repos.length > 1 && (
-              <div className="mono" style={{ fontSize: "var(--fs-3)", color: "var(--muted)", marginTop: 2 }}>
-                {t("combines", "scala")} {subject.repos.length} {localizedPlural(subject.repos.length, "repository", "repositories", "katalog", "katalogi", "katalogów")}: {subject.repos.join(", ")}
+              <div data-project-repos="" style={{ display: "flex", alignItems: "center", gap: "var(--s-3)", fontSize: "var(--fs-3)", color: "var(--muted)", marginTop: "var(--s-1)" }}>
+                {subject.repos.length} {localizedPlural(subject.repos.length, "repository", "repositories", "katalog", "katalogi", "katalogów")}
+                {/* The full list is provenance, so it stays behind the dot instead of filling the header. */}
+                <HelpDot label={t("Repositories in this project", "Katalogi w tym projekcie")}>
+                  {subject.repos.map((repo) => <HelpBlock key={repo}>{repo}</HelpBlock>)}
+                </HelpDot>
               </div>
             )}
           </div>

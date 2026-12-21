@@ -35,14 +35,14 @@ test("production history and ranking count a continuous week once per PC, preser
     f.db.exec("DELETE FROM claude_events");
     const insert = f.db.query(`INSERT INTO claude_events(store,call_id,path,ts,model,speed,subscription_id,session_id,project_id,in_uncached,out_total)
       VALUES('primary',?,'synthetic.jsonl',?,'claude-sonnet-fixture','standard',?,?,'alpha',1000,100)`);
-    const start = Date.parse("2026-10-12T00:00:00Z");
+    const start = Date.parse("2026-09-28T00:00:00Z");
     f.db.transaction(() => {
       for (let step = 0; step <= 7 * 24 * 4; step++) for (const [account, session] of [[ACCOUNTS.a, "a1"], [ACCOUNTS.a, "a2"], [ACCOUNTS.b, "b1"]])
         insert.run(`${session}-${step}`, new Date(start + step * 15 * 60_000).toISOString(), account!, session!);
     }).immediate();
     f.prepareFacts();
     restoreRules = publishFixtureRules(f.db);
-    const range = { since: "2026-10-12", until: "2026-10-18" };
+    const range = { since: "2026-09-28", until: "2026-10-04" };
     const options = { repo: null, projectId: "alpha", ...range, granularity: "week" as const, by: "none" as const,
       idleGapMinutes: 15, rateCards: f.rates, homeToSubId: new Map<string, string>(), machineOf: () => "PC1" };
     const valuations = f.db.query("SELECT row_id,std_nano,act_nano,glb_nano FROM usage_ledger_facts ORDER BY provider,row_id").all();
@@ -58,9 +58,15 @@ test("production history and ranking count a continuous week once per PC, preser
     expect(parallel.totals.tokens).toBe(single.totals.tokens);
     const day = buildRepoHistory(f.db, { ...options, granularity: "day" });
     expect(day.points.map(p => p.active_seconds)).toEqual(Array(7).fill(24 * 3600));
-    expect(buildRepoHistory(f.db, { ...options, granularity: "month" }).totals).toEqual(single.totals);
+    const monthly = buildRepoHistory(f.db, { ...options, granularity: "month" });
+    expect(monthly.totals).toEqual(single.totals);
+    expect(monthly.points.map(p => [p.bucket, p.tokens, p.active_seconds])).toEqual([
+      ["2026-09", 3 * 24 * 4 * 3 * 1100, 72 * 3600],
+      ["2026-10", 4 * 24 * 4 * 3 * 1100, 96 * 3600],
+    ]);
     const subjects = listSubjects(f.db, 15, range, { rateCards: f.rates, machineOf: options.machineOf });
-    expect(subjects.find(s => s.id === "alpha")).toMatchObject({ active_seconds: single.totals.active_seconds, session_seconds: 3 * 168 * 3600 - 3 * 900 });
+    expect(subjects.find(s => s.id === "alpha")).toMatchObject({ tokens: monthly.totals.tokens,
+      active_seconds: single.totals.active_seconds, session_seconds: 3 * 168 * 3600 - 3 * 900 });
     f.reopen();
     const before = f.db.query("SELECT total_changes() n").get();
     const statements: string[] = [], query = f.db.query;

@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import type { ProjectCostResponse, RepoHistoryResponse, SubjectRow, SubjectSubscriptionSlice } from "../../lib/api";
+import type { ProjectCostResponse, RepoBucketPoint, RepoHistoryResponse, SubjectRow, SubjectSubscriptionSlice } from "../../lib/api";
 import { setLanguage } from "../../lib/i18n";
 import { findByAttribute, installTestDom, invoke, type TestNode } from "../../lib/test-dom-harness";
 import { ProjectDrawer } from "../ProjectDrawer";
@@ -61,6 +61,65 @@ function installDrawerDom() {
     dom.restore();
   } };
 }
+
+test("the timeline switches between charts and cumulative monthly tokens and active time for the selected range", async () => {
+  setLanguage("en");
+  const dom = installDrawerDom(), root = createRoot(dom.host as unknown as Element);
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const points: RepoBucketPoint[] = [
+    { bucket: "2024-01", tokens: 1_250, active_seconds: 90_039.125 },
+    { bucket: "2024-03", tokens: 10_025, active_seconds: 90.875 },
+    { bucket: currentMonth, tokens: 0, active_seconds: 10 },
+  ].map(point => ({ ...point, calls: 1, active_by_machine: {}, session_seconds: 100_000,
+    api_usd: 0, api_complete: true, billed_usd: null, billed_complete: false, by_sub: {} }));
+  const read = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: URL | RequestInfo) => {
+    const history = historyFor(String(input), 90_140);
+    if (history.granularity === "month") history.points = points.filter(point => point.bucket >= (history.since?.slice(0, 7) ?? ""));
+    return Response.json(history);
+  }, { preconnect() {} }));
+  const table = () => findByAttribute(dom.host, "aria-label", "Monthly increments");
+  const rows = () => nodes(table()!).find(node => node.tagName === "TBODY")!.children;
+  const cells = () => rows().map(row => row.children.map(cell => cell.textContent));
+  const button = (text: string) => nodes(dom.host).find(node => node.tagName === "BUTTON" && node.textContent === text)!;
+  const toggle = (label: string) => findByAttribute(dom.host, "aria-label", label)!;
+  const render = (since: string) => root.render(<ProjectDrawer subject={{ ...subject, tokens: 11_275 }} cost={null}
+    since={since} rangeDays={null} idleGap={15} onClose={() => {}} initialTab="summary" />);
+  try {
+    await act(async () => render("2024-01-12"));
+    await invoke(findByAttribute(dom.host, "data-detail-tab", "timeline")!, "onClick");
+    expect(button("Week").getAttribute("aria-pressed")).toBe("true");
+    await invoke(button("Day"), "onClick");
+    await invoke(button("Monthly increments"), "onClick");
+    const request = new URL(String(read.mock.calls.at(-1)![0]));
+    expect(Object.fromEntries(request.searchParams)).toEqual({ project: "alpha", granularity: "month", by: "none", idle_gap: "15", since: "2024-01-12" });
+    expect(button("Day")).toBeUndefined();
+    expect(rows().map(row => nodes(row).find(node => node.tagName === "TIME")!.getAttribute("dateTime"))).toEqual(["2024-01", "2024-03", currentMonth]);
+    expect(cells().map(row => row.slice(1))).toEqual([
+      ["1,250", "1,250", "25h 1m", "25h 1m"],
+      ["10,025", "11,275", "2m", "25h 2m"],
+      ["0", "11,275", "<1m", "25h 2m"],
+    ]);
+    expect(cells()[0]![0]).toContain("Partial month");
+    expect(cells()[1]![0]).toBe("March 2024");
+    expect(cells()[2]![0]).toContain("Partial month");
+
+    await invoke(toggle("Hide table values"), "onClick");
+    expect(cells().map(row => row.slice(1))).toEqual(Array.from({ length: 3 }, () => ["•••", "•••", "•••", "•••"]));
+    await invoke(button("Charts"), "onClick");
+    expect(table()).toBeNull();
+    expect(button("Day").getAttribute("aria-pressed")).toBe("true");
+    expect(toggle("Show chart values").getAttribute("aria-pressed")).toBe("true");
+
+    await invoke(button("Monthly increments"), "onClick");
+    await invoke(toggle("Show table values"), "onClick");
+    await act(async () => render(`${currentMonth}-01`));
+    expect(cells().map(row => row.slice(1))).toEqual([["0", "0", "<1m", "<1m"]]);
+    await act(async () => render("9999-01-01"));
+    expect(dom.host.textContent).toContain("No recorded traffic in this range.");
+  } finally {
+    await act(async () => root.unmount()); read.mockRestore(); dom.restore();
+  }
+});
 
 test("cost refresh and failure isolate old amounts while preserving drawer controls and ready history", async () => {
   setLanguage("en");

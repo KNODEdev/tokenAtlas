@@ -83,16 +83,19 @@ export function QuestionSection({
   );
 }
 
-export function ValuesToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => void }) {
+export function ValuesToggle({ hidden, onToggle, table = false }: { hidden: boolean; onToggle: () => void; table?: boolean }) {
   const { t } = useI18n();
+  const action = table
+    ? hidden ? t("Show table values", "Pokaż liczby w tabeli") : t("Hide table values", "Ukryj liczby w tabeli")
+    : hidden ? t("Show chart values", "Pokaż liczby na wykresach") : t("Hide chart values", "Ukryj liczby na wykresach");
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-pressed={hidden}
-      aria-label={hidden ? t("Show chart values", "Pokaż liczby na wykresach") : t("Hide chart values", "Ukryj liczby na wykresach")}
+      aria-label={action}
       title={
-        hidden
+        table ? action : hidden
           ? t(
               "Values on both charts are hidden, including in the exported image. Bar shapes, dates, and labels stay visible. Data and scale are unchanged. Click to show them.",
               "Liczby na obu wykresach są ukryte (także na eksportowanym obrazie). Kształt słupków, daty i opisy zostają — dane i skala są nietknięte. Kliknij, żeby je pokazać.",

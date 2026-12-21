@@ -14,7 +14,6 @@ import { ProjectRulesTable } from "./projects/ProjectRulesTable";
 import { AssignmentTable } from "./projects/AssignmentTable";
 import "./Projects.css";
 
-const ANALYSIS_TABS = new Set(["usage", "plan"]);
 const analysisTabs = (t: Translate) => [
   { value: "usage", label: t("Ranking", "Ranking") },
   { value: "plan", label: t("Plan simulation", "Symulacja planu"), title: t("What a project's traffic would cost on another plan", "Ile ruch projektu kosztowałby w innym planie") },
@@ -45,18 +44,25 @@ const NONE: UnassignedRow[] = [];
 
 export function Projects({ cards = [] }: ScreenProps & { cards?: RosterCard[] }) {
   const { t } = useI18n();
-  const [tab, setTab] = useState("usage");
+  const [analysisTab, setAnalysisTab] = useState("usage");
+  const [manageTab, setManageTab] = useState<string | null>(null);
+  const [openedManagement, setOpenedManagement] = useState(false);
+  const [projectRevision, setProjectRevision] = useState(0);
+  const tab = manageTab ?? analysisTab;
+  const managing = manageTab !== null;
   const [query, setQuery] = useState("");
   const [bucketQuery, setBucketQuery] = useState("");
   const state = useAsync(() => api.projects(), []);
-  const unassigned = useAsync(() => api.projectsUnassigned({ limit: ALL_ROWS }), []);
-  const hasBucket = (state.data?.projects ?? []).some((p) => isBucket(p.id));
+  const loadUnassigned = openedManagement || (state.data != null && state.data.unassigned_directories == null);
+  const unassigned = useAsync(() => loadUnassigned ? api.projectsUnassigned({ limit: ALL_ROWS }) : Promise.resolve(null), [loadUnassigned]);
+  const unassignedCount = unassigned.data?.total_unfiltered ?? state.data?.unassigned_directories;
+  const loadBucket = openedManagement && (state.data?.projects ?? []).some((p) => isBucket(p.id));
   const bucket = useAsync(
     () =>
-      hasBucket
+      loadBucket
         ? api.projectsRows({ project_id: BUCKET_ID, limit: ALL_ROWS })
         : Promise.resolve({ ...NO_ROWS, project_id: BUCKET_ID }),
-    [hasBucket],
+    [loadBucket],
   );
   const unassignedAll = unassigned.data?.rows ?? NONE;
   const bucketAll = bucket.data?.rows ?? NONE;
@@ -67,17 +73,21 @@ export function Projects({ cards = [] }: ScreenProps & { cards?: RosterCard[] })
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const writing = useWriting();
-  const reloadAll = () => {
+  const reloadManagement = () => {
     state.reload();
     unassigned.reload();
     bucket.reload();
+  };
+  const onManagementChanged = () => {
+    reloadManagement();
+    setProjectRevision(revision => revision + 1);
   };
   const remap = async () => {
     setBusy(true);
     setErr(null);
     try {
       await api.projectsRemap();
-      reloadAll();
+      onManagementChanged();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -93,15 +103,20 @@ export function Projects({ cards = [] }: ScreenProps & { cards?: RosterCard[] })
         <Tabs
           variant="sections"
           value={tab}
-          onChange={setTab}
-          options={ANALYSIS_TABS.has(tab) ? analysisTabs(t) : manageTabs(t, data?.projects.length, unassigned.data?.total_unfiltered, bucket.data?.total_unfiltered)}
+          onChange={managing ? setManageTab : setAnalysisTab}
+          options={managing ? manageTabs(t, data?.projects.length, unassignedCount, bucket.data?.total_unfiltered) : analysisTabs(t)}
         />
-        {ANALYSIS_TABS.has(tab)
-          ? <GhostButton onClick={() => setTab((unassigned.data?.total_unfiltered ?? 0) > 0 ? "unassigned" : "projects")}
-              title={t("Rules, unassigned directories and the bucket", "Reguły, nieprzypisane katalogi i worek")}>
-              {t("Manage projects", "Zarządzaj projektami")}{(unassigned.data?.total_unfiltered ?? 0) > 0 ? ` (${unassigned.data!.total_unfiltered})` : ""}
+        {managing
+          ? <GhostButton onClick={() => setManageTab(null)}>
+              {`← ${analysisTab === "plan" ? t("Plan simulation", "Symulacja planu") : t("Ranking", "Ranking")}`}
             </GhostButton>
-          : <GhostButton onClick={() => setTab("usage")}>{`← ${t("Ranking", "Ranking")}`}</GhostButton>}
+          : <GhostButton onClick={() => {
+              setOpenedManagement(true);
+              setManageTab((unassignedCount ?? 0) > 0 ? "unassigned" : "projects");
+            }}
+              title={t("Rules, unassigned directories and the bucket", "Reguły, nieprzypisane katalogi i worek")}>
+              {t("Manage projects", "Zarządzaj projektami")}{(unassignedCount ?? 0) > 0 ? ` (${unassignedCount})` : ""}
+            </GhostButton>}
         {tab === "projects" && <GhostButton onClick={remap} disabled={busy || writing} title={t("Recalculate project_id after manually editing projects.json", "Przelicz project_id po ręcznej edycji projects.json")}>
           {busy ? t("recalculating…", "przeliczam…") : `↻ ${t("remap", "przelicz")}`}
         </GhostButton>}
@@ -109,13 +124,16 @@ export function Projects({ cards = [] }: ScreenProps & { cards?: RosterCard[] })
       <div className="ui-tab-page">
       {err && <ErrorState message={err} onRetry={() => setErr(null)} />}
       {writing && <WritingBanner />}
-      {tab === "usage" ? (
-        <ProjectUsage projects={data?.projects ?? []} cards={cards} onChanged={reloadAll} />
-      ) : tab === "plan" ? (
-        <ProjectPlanPanel />
-      ) : tab === "projects" ? (
-        <ProjectRulesTable state={state} onChanged={reloadAll} />
-      ) : tab === "bucket" ? (
+      {/* Keep the active analysis and its reads mounted while the management tools are open. */}
+      {analysisTab === "usage" ? (
+        <ProjectUsage visible={!managing} projectRevision={projectRevision}
+          projects={data?.projects ?? []} cards={cards} onChanged={reloadManagement} />
+      ) : (
+        <ProjectPlanPanel visible={!managing} projectRevision={projectRevision} />
+      )}
+      {manageTab === "projects" ? (
+        <ProjectRulesTable state={state} onChanged={onManagementChanged} />
+      ) : manageTab === "bucket" ? (
         <AssignmentTable
           source={BUCKET_ID}
           rows={bucketFound.slice(0, SHOWN_ROWS)}
@@ -131,9 +149,9 @@ export function Projects({ cards = [] }: ScreenProps & { cards?: RosterCard[] })
           projects={data?.projects ?? []}
           cards={cards}
           onRetry={bucket.reload}
-          onAssigned={reloadAll}
+          onAssigned={onManagementChanged}
         />
-      ) : (
+      ) : manageTab === "unassigned" ? (
         <AssignmentTable
           source={null}
           rows={unassignedFound.slice(0, SHOWN_ROWS)}
@@ -149,9 +167,9 @@ export function Projects({ cards = [] }: ScreenProps & { cards?: RosterCard[] })
           projects={data?.projects ?? []}
           cards={cards}
           onRetry={unassigned.reload}
-          onAssigned={reloadAll}
+          onAssigned={onManagementChanged}
         />
-      )}
+      ) : null}
       </div>
     </>
   );

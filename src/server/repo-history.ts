@@ -6,9 +6,8 @@ import fs from "fs";
 import { loadProjects } from "../projects/remap";
 import { currentProjectRules, placeProject, projectRulesStamp } from "../projects/rules-now";
 import { deriveRepo } from "../projects/repo";
-import { codexLedgerDayBounds, CodexLedgerNotReady } from "../db/codex-price-ledger";
-import { codexLedgerPublished } from "../db/codex-ledger-state";
-import { activityDayKey, codexSumsPresent, ledgerDayBounds, readActivityDays, readCodexOwnedDays, readCodexPlaces, readOtherProviderDays,
+import { codexLedgerDayBounds } from "../db/codex-price-ledger";
+import { activityDayKey, codexSumsPresent, ledgerDayBounds, readActivityDays, readOtherProviderDays,
   requireUsageLedgerSums } from "./ledger-sums";
 import {
   allocateCents,
@@ -28,7 +27,7 @@ import {
 import { providerSourceDayBounds, type ProjectFactProvider, type ProviderProjectConflict, type ProviderProjectEvidence } from "./provider-project-usage";
 import { configFile, ARCHIVE_LOGICAL_ROOT, expandPath } from "../config/paths";
 import { readAccountsV2 } from "../config/accounts-document";
-import { loadAccountResolver, type AccountReadPlan, type AccountResolver } from "./account-resolver";
+import { loadAccountResolver, type AccountReadPlan } from "./account-resolver";
 import { codexLedgerReadContext, codexLedgerPendingReason, readCodexLedgerOwnedSeries,
   ledgerPresentationNumber } from "../db/codex-ledger-adapters";
 import { SubscriptionFactsPending } from "../db/subscription-facts";
@@ -39,7 +38,7 @@ import { planPricingInputs, subscriptionPlanPricing } from "./project-cost-plan-
 import { loadPlansCatalog, type PlansCatalog } from "./plans-catalog";
 import { loadRateCard } from "./rate-cards-file";
 import { sourceMachineResolver } from "./account-periods-view";
-import { activityByDay, intervalSeconds, readProjectActivity } from "./project-active-time";
+import { activityByDay, intervalSeconds, readCodexProjectActivity, readProjectActivity } from "./project-active-time";
 import { allocatePlanPeriods, readPlanPeriodsUsage, sumPlanPeriodRows, type PeriodUsageRow } from "./project-cost-periods";
 import { codexPlanAllocationEligible } from "./project-cost-codex";
 export type Granularity = "day" | "week" | "month";
@@ -195,14 +194,13 @@ interface HistoryCallRow {
  * Codex from its price ledger's stored day cohorts (a session is its copy): calls, tokens and active time per pricing day,
  * dimension and owner, the owner being the verified account (D4) - or its business-credit pool - as for its money.
  */
-function codexHistoryRows(sqlite: Database, resolver: AccountResolver, range: { since?: string; until?: string },
-  idleGapMinutes: number): HistoryCallRow[] {
-  if (!codexSumsPresent(sqlite)) return [];
-  if (!codexLedgerPublished(sqlite)) throw new CodexLedgerNotReady("Codex price ledger is not published");
-  const repoConfig = loadProjects().repo;
-  const dims = readCodexPlaces(sqlite), rules = currentProjectRules(sqlite);
-  return [...readCodexOwnedDays(sqlite, resolver, idleGapMinutes, range).values()].map(row => {
-    const dim = dims.get(row.dim)!;
+function codexHistoryRows(sqlite: Database, range: { since?: string; until?: string },
+  { days, places }: ReturnType<typeof readCodexProjectActivity>): HistoryCallRow[] {
+  if (!places) return [];
+  const repoConfig = loadProjects().repo, rules = currentProjectRules(sqlite);
+  // The interval read includes adjacent pricing days. Only in-range days contribute traffic.
+  return [...days.values()].filter(row => (!range.since || row.day >= range.since) && (!range.until || row.day <= range.until)).map(row => {
+    const dim = places.get(row.dim)!;
     return { day: row.day, account: resolveCodexSubId(row.owner), model: dim.model, source: dim.source, repo: dim.repo, group: deriveRepo(dim.cwd, repoConfig).group,
       project_id: placeProject(rules, "codex", dim, row.day), tokens: row.tokens, calls: row.calls, active_seconds: row.active_ms / 1000 };
   });
@@ -469,13 +467,16 @@ function* repoHistorySteps(sqlite: Database, opts: RepoHistoryOpts, inputs: Repo
     by_sub: {} as Record<string, { api_usd: number; billed_usd: number | null }>,
   };
   const bucketOpts: BucketOpts = { ...opts, machineOf: opts.machineOf ?? sourceMachineResolver() };
+  // The paired preview already has both derived inputs and needs no further activity read.
+  let preparedCodex: ReturnType<typeof readCodexProjectActivity> | undefined;
+  const codexActivity = () => preparedCodex ??= readCodexProjectActivity(sqlite, resolver, opts.idleGapMinutes, range);
   const addMachines = (target: Record<string, number>, parts: Record<string, number>) => {
     for (const [machine, seconds] of Object.entries(parts)) addMachineSeconds(target, machine, seconds);
   };
   for (const src of SOURCES) {
     const rows = src.vendor === "claude"
       ? claudeBucketRows(claude(), bucketOpts)
-      : src.vendor === "codex" ? ledgerBucketRows("codex", inputs.codex ??= codexHistoryRows(sqlite, resolver, range, opts.idleGapMinutes), bucketOpts)
+      : src.vendor === "codex" ? ledgerBucketRows("codex", inputs.codex ??= codexHistoryRows(sqlite, range, codexActivity()), bucketOpts)
       : ledgerBucketRows("opencode", inputs.other ??= otherHistoryRows(sqlite, range, opts.idleGapMinutes), bucketOpts);
     // Seconds keep their fractions (stored milliseconds) all the way into the response: four calls a third of a second
     // apart, split over four models, are one second of work, not four rounded zeroes.
@@ -760,7 +761,7 @@ function* repoHistorySteps(sqlite: Database, opts: RepoHistoryOpts, inputs: Repo
   totals.billed_complete = totalsBilled.billed_complete && billedComplete;
   totals.by_sub = Object.fromEntries(totalBySub.entries());
   // Wall time is a union across all sessions/providers on each computer, independent of the money cohorts.
-  const activity = (inputs.activity ??= readProjectActivity(sqlite, resolver, rateCards, opts.idleGapMinutes, range))
+  const activity = (inputs.activity ??= readProjectActivity(sqlite, resolver, rateCards, opts.idleGapMinutes, range, codexActivity()))
     .filter(row => opts.projectId ? row.subject === `p:${opts.projectId}` : opts.repo ? row.subject === `r:${opts.repo}` : row.repo !== null);
   // The additive session sums gathered above stay as session_seconds before the union replaces active_seconds.
   totals.session_seconds = totals.active_seconds;
@@ -938,10 +939,11 @@ export function listSubjects(
     acc.set(r.subject, cur);
   };
   const cards = options?.rateCards ?? configuredRateCards();
+  const codex = readCodexProjectActivity(sqlite, resolver, idleGapMinutes, range ?? {});
   // Codex and other-provider OpenCode from their ledgers; a call counts for its project, else its repository.
   const subjectRows = (vendor: "codex" | "opencode") => {
     const rows = new Map<string, { subject: string; repo: string | null; grp: string | null; tokens: number; calls: number; active_seconds: number }>();
-    for (const call of vendor === "codex" ? codexHistoryRows(sqlite, resolver, range ?? {}, idleGapMinutes) : otherHistoryRows(sqlite, range ?? {}, idleGapMinutes)) {
+    for (const call of vendor === "codex" ? codexHistoryRows(sqlite, range ?? {}, codex) : otherHistoryRows(sqlite, range ?? {}, idleGapMinutes)) {
       if (call.repo === null && call.project_id === null) continue;
       const subject = call.project_id !== null ? `p:${call.project_id}` : `r:${call.repo}`;
       const key = `${subject}\0${call.repo ?? ""}\0${call.group ?? ""}`;
@@ -958,7 +960,7 @@ export function listSubjects(
   for (const provider of ["claude", "grok", "glm"] as const)
     for (const r of canonicalSubjectRows(storedHistoryUsage(sqlite, provider, cards, { since: range?.since, until: range?.until, idleGapMinutes, resolver }).rows))
       absorb(r);
-  const activity = readProjectActivity(sqlite, resolver, cards, idleGapMinutes, range ?? {});
+  const activity = readProjectActivity(sqlite, resolver, cards, idleGapMinutes, range ?? {}, codex);
   const bySubject = new Map<string, typeof activity>();
   for (const row of activity) if (row.subject) {
     if (!acc.has(row.subject)) absorb({ subject: row.subject, repo: row.repo, grp: null, tokens: 0, calls: 0, active_seconds: 0 });
