@@ -517,8 +517,9 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   useEffect(() => {
     const node = controlsRef.current;
     if (!node) return;
-    const measure = () => setControlsHeight(node.offsetHeight);
+    const measure = () => setControlsHeight(node.offsetHeight ?? 0);
     measure();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure); observer.observe(node);
     return () => observer.disconnect();
   }, []);

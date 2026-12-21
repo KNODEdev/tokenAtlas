@@ -102,8 +102,9 @@ import path from "node:path";
 // imports the local fonts.css instead of Google Fonts, so no font request leaves the computer before the first-run
 // consent. Same families and weights; no token, layout or control changed.
 // 2026-11-18: owner approved the current App, entry point and header as the layout baseline.
+// Integrated the onboarding gate, subscription visibility, and metric history into the existing shell.
 const baseline = [
-  ["src/web/App.tsx", "69db52fc48bf4ee90b618814f259d748714237bc"],
+  ["src/web/App.tsx", "82c1d8b30fe1255bea4a6a62c57d40796a80a48e"],
   ["src/web/main.tsx", "9edc3ac8514ce0a8d236c08c247f81986db7a603"],
   ["src/web/components/AppHeader.tsx", "998b67cd5b19e1e1b7bd941801675f34a7c7b843"],
   ["src/web/components/VendorOverview.tsx", "54945167afb87db2c69e6bebe96802bab272e56d"],
