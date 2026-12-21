@@ -7,8 +7,8 @@ projektu do aplikacji na osobnej gałęzi, z pomocą Sol i Claude Opus.
 
 ## Co jest w aplikacji
 
-- Wprowadzenie przed pobieraniem składników w launcherze oraz oddzielny,
-  trzyetapowy wybór dostępu do danych w React.
+- Automatyczne przygotowanie składników przez `_dev.bat` i trzyetapowy wybór
+  dostępu do danych w aplikacji.
 - Trwała zgoda na lokalną historię, odczyty limitów, historię Claude z chmury
   i aktualizacje cen/kursów. Brak lub uszkodzenie zapisu po adopcji zamyka dostęp.
   Pusta, już zmigrowana baza nie jest uznawana za wcześniejszą instalację.
@@ -81,12 +81,10 @@ wersje miały identyczną typografię bez zewnętrznych żądań; zbudowane plik
 
 ## Zgoda, pobieranie i zapis
 
-Pierwsza zgoda launchera jest zapisywana w `.dev-cache/component-access.json`
-i poprzedza instalator/aktualizator Bun, pakiety, parser lub budowę przez Cargo.
-Możliwe źródła składników to Bun/GitHub, rejestr pakietów i crates.io przy budowie
-ze źródeł. Brak potwierdzenia lub niepoprawny rekord przerywa przygotowanie.
+`_dev.bat` automatycznie przygotowuje Bun, pakiety i parser. Może pobierać
+składniki z bun.sh, GitHuba, rejestru pakietów i crates.io przy budowie ze źródeł.
 
-Druga zgoda dotyczy danych. Jest przechowywana przy wybranej bazie przez istniejący
+Zgoda na dostęp do danych jest przechowywana przy wybranej bazie przez istniejący
 resolver `databaseLocalStateRoot`, w `onboarding.json`. Marker adopcji obok zapisu
 oraz `setup:onboarding-adopted-v1` w istniejącej tabeli `meta` zapobiegają uznaniu
 utraty lokalnych ustawień za zgodę starszej instalacji. Nie dodano migracji schematu

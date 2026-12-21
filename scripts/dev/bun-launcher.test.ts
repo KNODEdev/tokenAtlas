@@ -8,6 +8,12 @@ const subroutine = launcher.slice(launcher.indexOf("\r\n:install_bun\r\n") + 2);
 const windows = test.skipIf(process.platform !== "win32");
 const writeBatch = (file: string, text: string) => fs.writeFileSync(file, text.replace(/\r?\n/g, "\r\n"));
 
+test("the dev launcher prepares components without a confirmation prompt", () => {
+  expect(launcher).toContain("call :install_bun");
+  expect(launcher).not.toMatch(/confirm-components\.ps1|type\s+PREPARE\b/i);
+  expect(launcher.replaceAll("\r\n", "")).not.toContain("\n");
+});
+
 for (const scenario of ["custom", "default", "update failure", "install failure"] as const) {
   windows(`Bun launcher ${scenario} uses the selected installation and propagates failures`, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-bun-launcher-"));
