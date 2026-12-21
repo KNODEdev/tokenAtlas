@@ -1,3 +1,5 @@
+import { profileDirectories } from "../providers/profile-directories";
+import { accessAllowed } from "../config/onboarding";
 import fs from "fs";
 import { scanCodexProfiles } from "../providers/codex-identity";
 import { scanVendorProfiles } from "../providers/vendor-identity";
@@ -241,6 +243,13 @@ export function suggestSubscriptions(database = resolveDbPath()): SuggestedSubsc
       merged_from_login: merged,
     });
   }
+  // Folder metadata is available before permission; credentials and transcripts stay unopened.
+  for (const profileHome of profileDirectories(HOME_DIR, ".claude")) {
+    if (declared.some(source => source.vendor === "claude" && source.source_home && homeKey(source.source_home) === homeKey(profileHome))) continue;
+    const suffix = path.basename(profileHome) === ".claude" ? "" : `-${path.basename(profileHome).replace(/^\./, "")}`;
+    out.push({ id: `claude${out.filter(source => source.vendor === "claude").length + 1}`, vendor: "claude", machine: MACHINE, login: LOGIN,
+      home: `\${ARCHIVE}/claude/${PROFILE}${suffix}`, source_home: profileHome, found_in: "live", is_this_machine: true, merged_from_login: false });
+  }
   return out;
 }
 export function buildSetupStatus(): Pick<SetupState, "configured"> {
@@ -248,6 +257,9 @@ export function buildSetupStatus(): Pick<SetupState, "configured"> {
 }
 
 export function buildSetupState(database: string = resolveDbPath()): SetupState {
+  const allowProfiles = accessAllowed(database, "accountLimits");
+  const codexProfiles = allowProfiles ? scanCodexProfiles({ machine: MACHINE }) : [];
+  const vendorProfiles = allowProfiles ? scanVendorProfiles({ machine: MACHINE, pool: [] }) : [];
   const accounts = accountsDeclared();
   const archiveExists = safeExists(ARCHIVE_ROOT);
   const configExists = safeExists(CONFIG_ROOT);
@@ -265,11 +277,11 @@ export function buildSetupState(database: string = resolveDbPath()): SetupState 
     conflicts.push(...conflictCopies(name).map((p) => path.basename(p)));
   }
   const notes: string[] = [];
-  for (const profile of scanCodexProfiles({ machine: MACHINE })) {
+  for (const profile of codexProfiles) {
     notes.push(`ChatGPT · ${profile.machine} / ${profile.login}: ${profile.identity?.email ?? profile.identity?.account_id ?? profile.error}. ` +
       (profile.identity ? "Konto jest wykrywane automatycznie. Poniższe deklaracje dotyczą historii sesji." : "Odczyt wymaga dostępu do tego profilu Windows."));
   }
-  for (const profile of scanVendorProfiles({machine:MACHINE})) {
+  for (const profile of vendorProfiles) {
     notes.push(`${profile.surface} · ${profile.machine} / ${profile.login}: ${profile.email ?? profile.error ?? "Unknown account"}. ${profile.email && profile.error ? profile.error : ""}`);
   }
   let reason: string | null = null;
@@ -296,8 +308,8 @@ export function buildSetupState(database: string = resolveDbPath()): SetupState 
   }
   return {
     profiles: [
-      ...scanCodexProfiles({ machine: MACHINE }).map(p => ({ vendor: "codex", home: p.home, account: p.identity?.email ?? null, error: p.error })),
-      ...scanVendorProfiles({ machine: MACHINE, pool: [] }).filter(p => p.vendor === "claude")
+      ...codexProfiles.map(p => ({ vendor: "codex", home: p.home, account: p.identity?.email ?? null, error: p.error })),
+      ...vendorProfiles.filter(p => p.vendor === "claude")
         .map(p => ({ vendor: p.vendor, home: p.home, account: p.email, error: p.error })),
     ],
     configured: archiveExists && accounts.ok,

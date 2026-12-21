@@ -116,10 +116,11 @@
 .subs-rail.is-compact .sub-card-plan,
 .subs-rail.is-compact .sub-card-aside,
 .subs-rail.is-compact .sub-card-note,
-.subs-rail.is-compact .sub-card-row.is-meta,
 .subs-rail.is-compact .sub-card-row.is-usage,
 .subs-rail.is-compact .sub-card-pool,
 .subs-rail.is-compact [data-probe-trail] { display: none; }
 .subs-rail.is-compact .sub-card-pct { font-size: var(--fs-8); }
 .subs-rail.is-compact .sub-card-row.is-value { margin-top: var(--s-2); }
 .subs-rail.is-compact .rail-head { padding: 0 var(--s-5); }
+.sub-card-compact-note { display: none; }
+.subs-rail.is-compact .sub-card-compact-note { display: block; font-size: var(--fs-3); color: var(--muted); margin-top: var(--s-3); }

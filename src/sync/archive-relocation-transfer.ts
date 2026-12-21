@@ -149,6 +149,7 @@ export async function advanceArchiveRelocation(jobId: string, options: ArchiveRe
     if (state.phase === "copying") {
       for (const directory of state.directories) fs.mkdirSync(inside(state.destinationRoot, directory), { recursive: true });
       for (const entry of state.entries) {
+        if (options.canContinue?.() === false) break;
         if (entry.status === "copied" || entry.status === "verified") continue;
         if (!budgetAllows(processed, processedBytes, entry.bytes, maxFiles, maxBytes)) break;
         const sourceFile = stableSourceFile(state, entry);
@@ -190,6 +191,7 @@ export async function advanceArchiveRelocation(jobId: string, options: ArchiveRe
     }
 
     for (const entry of state.entries) {
+      if (options.canContinue?.() === false) break;
       if (entry.status === "verified") continue;
       if (!budgetAllows(processed, processedBytes, entry.bytes, maxFiles, maxBytes)) break;
       const sourceFile = stableSourceFile(state, entry);
@@ -218,6 +220,7 @@ export async function advanceArchiveRelocation(jobId: string, options: ArchiveRe
     }
     if (!state.entries.every(entry => entry.status === "verified")) return state;
 
+    if (options.canContinue?.() === false) return state;
     const finalScan = await scanTree(state.sourceRoot);
     if (reconcile(state, finalScan)) {
       save();

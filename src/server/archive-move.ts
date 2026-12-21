@@ -53,6 +53,7 @@ export function createArchiveMove(options: {
   /** Ask the supervisor to switch between processes; throws while sync or recalculation is busy. */
   activate?: (jobId: string, stateDirectory: string) => void;
   previousResult?: ArchiveMoveResult | null;
+  canStart?: () => boolean;
 }) {
   const stateDirectory = archiveMoveStateDirectory(options.database);
   let worker: Bun.Subprocess<"ignore", "ignore", "pipe"> | null = null;
@@ -65,7 +66,7 @@ export function createArchiveMove(options: {
     try { return readArchiveRelocation(stateDirectory, jobId); } catch { return null; }
   };
   const requestSwitch = (jobId: string) => {
-    if (closed || !options.activate) return;
+    if (closed || !options.activate || options.canStart?.() === false) return;
     try { options.activate(jobId, stateDirectory); }
     catch (error) {
       // Sync or recalculation is running; the switch waits for it rather than interrupting it.
@@ -74,20 +75,22 @@ export function createArchiveMove(options: {
     }
   };
   const copy = (jobId: string) => {
-    if (worker || closed) return;
+    if (worker || closed || options.canStart?.() === false) return;
     workerError = null;
     const script = path.join(REPO_ROOT, "scripts", "archive-relocation.ts");
     const next = Bun.spawn([process.execPath, script, "run", "--job", jobId, "--state-dir", stateDirectory],
-      { cwd: REPO_ROOT, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+      { cwd: REPO_ROOT, env: { ...process.env, ...(options.canStart ? { TOKENATLAS_ONBOARDING_DB: options.database } : {}) }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
     worker = next;
     void Promise.all([next.exited, new Response(next.stderr).text()]).then(([code, stderr]) => {
       if (worker === next) worker = null;
       if (closed) return;
       if (code !== 0) { workerError = stderr.trim().split(/\r?\n/).pop() || `Copy stopped (${code})`; return; }
       if (read(jobId)?.phase === "ready-to-switch") requestSwitch(jobId);
+      else if (options.canStart?.() !== false) copy(jobId);
     });
   };
   const resume = () => {
+    if (options.canStart?.() === false) return;
     const jobId = readPointer(stateDirectory);
     if (!jobId) return;
     const state = read(jobId);
@@ -99,7 +102,9 @@ export function createArchiveMove(options: {
     else copy(jobId);
   };
   return {
+    get running() { return worker !== null; },
     start(destination: string): ArchiveMoveStatus {
+      if (options.canStart?.() === false) throw new Error("Archive work paused or access unavailable");
       if (worker || retry) throw new Error("The archive is already being moved. / Archiwum jest już przenoszone.");
       const target = validateArchiveMoveDestination(options.archiveRoot, destination, options.database);
       // Archives from before identities existed get one now; relocation follows that identity.

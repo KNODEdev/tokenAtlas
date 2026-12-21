@@ -1,3 +1,4 @@
+import { contextAccess } from "./onboarding";
 import { isCodexWindowMinutes } from "../shared/codex-counters";
 import { windowActiveAt } from "../shared/window-activity";
 import { looksLikeNoPlan } from "../shared/period-end";
@@ -477,7 +478,7 @@ function readRoster(ctx: AppContext, url: URL): Response {
   // The pool file locates workers on one machine. It is not the list of accounts.
   const geminiDeclared = subscriptions.filter((entry) => entry.vendor === "gemini");
   if (geminiDeclared.length > 0) {
-    const poolById = new Map(loadPool().map((acc) => [acc.id.toLowerCase(), acc]));
+    const poolById = new Map((contextAccess(ctx, "accountLimits") ? loadPool() : []).map((acc) => [acc.id.toLowerCase(), acc]));
     const states = latestGeminiState(ctx.sqlite);
     const byId = new Map(states.map((st) => [st.account.toLowerCase(), st]));
     const collisions = fingerprintCollisions(

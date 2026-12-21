@@ -65,7 +65,7 @@ export interface SetupSaveRequest {
   config?: string | null;
   snapshot?: string | null;
   sources?: Array<{ vendor: string; machine?: string; login?: string; home: string; source_home?: string }>;
-  subscriptions: Array<{
+  subscriptions?: Array<{
     id: string;
     vendor?: string;
     machine?: string;

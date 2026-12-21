@@ -68,6 +68,10 @@ export interface BackgroundTurn {
   turnMs: number;
   /** False once this worker must stop writing (checked between batches). */
   canWrite(): boolean;
+  canRun?: () => boolean;
+  networkPrices?: () => boolean;
+  canReadSource?: (file: string) => boolean;
+  verifyLocalArchive?: boolean;
   /**
    * Whether this worker still holds the writer, also while another party waits for it: a job writes what it
    * already computed before it stops (without it, `canWrite`).
@@ -90,6 +94,8 @@ export interface BackgroundTurnResult {
   registersPending?: { limitWindows?: boolean; windowSums?: boolean };
   /** The turn published the window answers it was given (otherwise they go back to the queue). */
   answersStored?: boolean;
+  networkInFlight?: boolean;
+  nativeInFlight?: boolean;
 }
 interface BackgroundJob {
   scope: string;
@@ -153,7 +159,7 @@ const JOBS: readonly BackgroundJob[] = [
   } },
   { scope: "analysis-rebuild", run(turn) { runAnalysisRebuild(turn.db, turn.config); return false; } },
   { scope: "first-token-times", run(turn) {
-    const status = advanceFirstTokenTimes(turn.db, { reader: turn.firstTokenReader, canWrite: turn.canWrite, budgetMs: Math.min(250, turn.turnMs || 250) });
+    const status = advanceFirstTokenTimes(turn.db, { reader: turn.firstTokenReader, canWrite: turn.canWrite, canReadSource: turn.canReadSource, budgetMs: Math.min(250, turn.turnMs || 250) });
     if (status.pending) turn.progress.report("first-token-times", "files", "preparing first-token times", "files", status.completed, status.total);
     else turn.progress.end("first-token-times");
     return status.processed > 0 && status.pending;
@@ -281,7 +287,7 @@ const JOBS: readonly BackgroundJob[] = [
   }},
   // NBP rates of payments in other currencies: fetched between turns, stored here, before the cycles that convert them.
   { scope: "fx-rates", run(turn) {
-    const fx = advanceFxRates(turn.db, { canWrite: turn.canWrite });
+    const fx = advanceFxRates(turn.db, { canWrite: turn.canWrite, network: turn.networkPrices?.(), mayFetch: turn.networkPrices });
     if (!fx) return false;
     turn.backlog.report("fx-rates", "fetch", "fetching exchange rates", "items", fx.waiting);
     return fx.stored > 0;
@@ -310,7 +316,7 @@ const JOBS: readonly BackgroundJob[] = [
     return result.journal.error === null && !!result.journal.pending;
   } },
   { scope: "archive-verification", readOnly: true, independentOfRebuild: true, run(turn) {
-    if (!ARCHIVE_ROOT || !fs.existsSync(path.join(ARCHIVE_ROOT, ".archive-inventory", "identity.json"))) return false;
+    if (turn.verifyLocalArchive === false || !ARCHIVE_ROOT || !fs.existsSync(path.join(ARCHIVE_ROOT, ".archive-inventory", "identity.json"))) return false;
     const verified = advanceArchiveVerification({ archiveRoot: ARCHIVE_ROOT, roots: archiveCopyRoots, budgetMs: Math.min(250, turn.turnMs || 250) });
     for (const copy of verified.differing) console.warn(`[tokenAtlas archive] copy differs from its original; the next copy pass compares them: ${copy}`);
     if (verified.total) turn.progress.report("archive-verification", "verify", "verifying archive copies", "files", verified.done, verified.total);
@@ -377,6 +383,7 @@ export function runBackgroundTurn(turn: BackgroundTurn): BackgroundTurnResult {
   const rebuild = analysisRebuildStatus(turn.db);
   const sourcesRebuilding = rebuild?.phase === "sources" && (rebuild.state === "queued" || rebuild.state === "running");
   for (const job of JOBS) {
+    if (turn.canRun && !turn.canRun()) break;
     if (turn.firstTokenOnly && job.scope !== "first-token-times") continue;
     if (sourcesRebuilding && !job.independentOfRebuild || !job.readOnly && !turn.canWrite()) continue;
     try { result.catchUpNeeded = job.run(turn, result) || result.catchUpNeeded; }

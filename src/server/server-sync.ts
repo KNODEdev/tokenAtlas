@@ -1,3 +1,4 @@
+import { contextAccess, contextHistoryAccess } from "./onboarding";
 import { appendLogTail, readProcessLines } from "./server-process-output";
 import type { SyncRunResult, SyncMode, VendorId } from "../sync/contracts";
 import type { Database } from "../db/sqlite";
@@ -283,6 +284,7 @@ export function startSyncCompletion(
   meters?:"archive",
   bootstrapRecoveryId?:string
 ): Promise<SyncRunResult | null> | null {
+  if (ctx && !contextHistoryAccess(ctx)) return null;
   if (activeSyncCompletion) return activeSyncCompletion;
   if (awaitingLocations || getRemapState().running) return null;
   // Pause holds every source pass, an analysis rebuild's included (TALK-001 D12).
@@ -396,6 +398,7 @@ export function startSyncCompletion(
 const sourceRebuilds=new WeakSet<Database>();
 
 export async function advanceAnalysisRebuildSources(ctx:AppContext):Promise<void> {
+  if(!contextAccess(ctx,"localHistory"))return;
   if(sourceRebuilds.has(ctx.sqlite) || activeSyncCompletion || getRemapState().running)return;
   const job=analysisRebuildStatus(ctx.sqlite);
   if(!job || job.phase!=="sources" || (job.state!=="queued" && job.state!=="running"))return;

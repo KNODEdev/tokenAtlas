@@ -6,6 +6,13 @@ import { bustApiMemo, type ApiCycle, type RosterAccount } from "./lib/api";
 import { emptySeries } from "./lib/cycle";
 import { chooseOption, findByAttribute, flushUntil, installTestDom } from "./lib/test-dom-harness";
 
+function onboardingResponse() {
+  return Response.json({ version: 1, required: false, legacy: true, confirmedAt: null,
+    access: { localHistory: true, cloudHistory: true, accountLimits: true, prices: true },
+    preferences: { experience: "full", subscriptionPanel: "auto", tourCompleted: true },
+    background: { paused: false, pausing: false } });
+}
+
 test("Overview exposes persisted rebuild progress while account and report reads remain pending", async () => {
   const dom = installTestDom(), root = createRoot(dom.host as unknown as HTMLElement);
   const originalFetch = globalThis.fetch;
@@ -15,6 +22,7 @@ test("Overview exposes persisted rebuild progress while account and report reads
   globalThis.cancelAnimationFrame = () => {};
   bustApiMemo();
   globalThis.fetch = (async input => {
+    if (String(input) === "/api/onboarding") return onboardingResponse();
     const pathname = new URL(String(input)).pathname;
     if (pathname === "/api/analysis/rebuild") return Response.json({ job: {
       generation: 42, scope: "all", range: null, state: "running", phase: "reports",
@@ -48,6 +56,7 @@ test("indexed Codex history starts without waiting for roster and switching acco
   const requested: string[] = [];
   bustApiMemo();
   globalThis.fetch = (async input => {
+    if (String(input) === "/api/onboarding") return onboardingResponse();
     const url = new URL(String(input));
     if (url.pathname === "/api/analysis/rebuild") return Response.json({ job: null });
     if (url.pathname === "/api/setup") return Response.json({ configured: true });
@@ -121,6 +130,7 @@ test("Codex Free can switch from its live 30-day window to its complete weekly h
   const requests: URL[] = [];
   bustApiMemo();
   globalThis.fetch = (async input => {
+    if (String(input) === "/api/onboarding") return onboardingResponse();
     const url = new URL(String(input));
     if (url.pathname === "/api/analysis/rebuild") return Response.json({ job: null });
     if (url.pathname === "/api/setup") return Response.json({ configured: true });

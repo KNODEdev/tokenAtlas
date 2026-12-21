@@ -1,3 +1,5 @@
+import { contextAccess, contextHistoryAccess, handleOnboarding } from "./onboarding";
+import { initializeOnboarding, readOnboarding } from "../config/onboarding";
 import { EXCEPTION_VIEWS, createDataRead } from "./data-read";
 import type { ReadRegister } from "../db/read-freshness";
 import { usageRegisters, registersOfSources, FRESHNESS_HEADER, freshnessHeader } from "../db/read-freshness";
@@ -109,6 +111,7 @@ function readRegistersOf(url: URL): readonly ReadRegister[] {
 }
 
 export function createFetchHandler(ctx: AppContext) {
+  if (ctx.dbPath && ctx.dbPath !== ":memory:") initializeOnboarding(ctx.dbPath, fs.existsSync(ctx.dbPath) && fs.statSync(ctx.dbPath).size > 0);
   const rootDir = path.resolve(import.meta.dir, "../..");
   const publicDir = path.join(rootDir, "public");
   const memory = new ResponseMemoryBudget();
@@ -116,7 +119,7 @@ export function createFetchHandler(ctx: AppContext) {
     [...ctx.homeToSubId??[]],[...ctx.subIdToHomes??[]],ctx.eras?.fingerprint,includeReadings ? [ctx.codexDiscovery,vendorDiscoveryIdentity(ctx.vendorDiscovery),ctx.identityRevision,manualCapacityStamp()] : null], memory);
   const reads = new CoalescedReads();
   const directRead = ctx.directReader = createDirectRead();
-  const readData = createDataRead(undefined, { memory, light: directRead.light });
+  const readData = createDataRead(undefined, { memory, light: directRead.light, canStart: () => contextAccess(ctx) });
   ctx.analysisReader=readData;
   const rosterFallback = createRosterFallback();
   ctx.responseCache = cache;
@@ -235,6 +238,7 @@ export function createFetchHandler(ctx: AppContext) {
       return await handleSetupSave(ctx, req);
     }
     if (url.pathname === "/api/setup/confirm" && req.method === "POST") {
+      if (ctx.dbPath && readOnboarding(ctx.dbPath).required) return Response.json({ error: "Confirm access first" }, { status: 403 });
       // Releasing the first import is the app page's decision; `respond` refuses cross-site writes (write-guard.ts).
       // The consent screen sends its network choices with it; an older page sends none and keeps the defaults.
       const body = await req.json().catch(() => ({})) as { limit_readings?: unknown; cloud_import?: unknown };
@@ -547,6 +551,20 @@ export function createFetchHandler(ctx: AppContext) {
     const refused = refuseCrossSiteWrite(req);
     if (refused) return refused;
     const url = new URL(req.url);
+    if (url.pathname === "/api/onboarding" || url.pathname.startsWith("/api/onboarding/")) return handleOnboarding(ctx, req);
+    const onboarding = ctx.dbPath && ctx.dbPath !== ":memory:" ? readOnboarding(ctx.dbPath) : null;
+    const setupRoute = url.pathname === "/api/setup" || url.pathname.startsWith("/api/setup/") || url.pathname === "/api/source-folders";
+    if (onboarding?.required && url.pathname.startsWith("/api/") && !setupRoute)
+      return Response.json({ error: "Confirm access before starting. / Najpierw potwierdź dostęp.", code: "access_required" }, { status: 403 });
+    const scope = (url.pathname === "/api/claude-login" || url.pathname === "/api/account-state" && req.method === "POST") ? "accountLimits"
+      : url.pathname === "/api/setup/cloud-sessions" && req.method === "POST" ? "cloudHistory"
+      : ["/api/sync", "/api/analysis/rebuild", "/api/projects/remap", "/api/repo-history", "/api/setup/archive-move"].includes(url.pathname) && req.method !== "GET" ? "localHistory" : null;
+    if (scope && !(url.pathname === "/api/sync" ? contextHistoryAccess(ctx) : contextAccess(ctx, scope)))
+      return Response.json({ error: "Access unavailable or work paused. / Brak dostępu lub praca wstrzymana.", code: "access_blocked" }, { status: 403 });
+    if (onboarding?.background.paused && req.method !== "GET" && !setupRoute)
+      return Response.json({ error: "Background work paused. / Praca wstrzymana.", code: "background_paused" }, { status: 409 });
+    if (url.pathname === "/api/source-profile" && url.searchParams.has("discover") && !contextAccess(ctx, "accountLimits"))
+      return Response.json({ error: "Account access is disabled" }, { status: 403 });
     if (url.pathname === "/api/app-activity" && req.method === "GET") return handleAppActivity(ctx.sqlite, readData.activity());
     if (url.pathname === "/api/credit-notices") return await handleCreditNotices(ctx.sqlite, req);
     if (url.pathname === "/api/claude-login") {

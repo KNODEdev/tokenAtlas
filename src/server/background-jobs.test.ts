@@ -1,3 +1,4 @@
+import { advanceFirstTokenTimes } from "./first-token-producer";
 import { expect, test } from "bun:test";
 import { ensureWindowAnswersSchema, readWindowAnswer, windowAnswerMarkSeq } from "../db/window-answers";
 import { installAnalysisTracking } from "../db/analysis";
@@ -129,3 +130,25 @@ test("a probe round's readings are fed on the next turn, not shown as queued fee
     expect(fixture.db.query("SELECT value FROM meta WHERE key='account_periods_probe_cursor'").get()).toEqual({ value: String(last.id) });
   } finally { fixture.teardown(); }
 }, 30000);
+
+
+test("a denied source scope leaves native source work queued without reading its file", () => {
+  const fixture=withEmptyCodexSource(createClaudeCodeAcceptanceFixture());
+  try {
+    const {db}=fixture;
+    db.exec("CREATE TABLE IF NOT EXISTS files(home TEXT,path TEXT,size INTEGER,mtime REAL,PRIMARY KEY(home,path))");
+    installFirstTokenTracking(db,codexFirstTokenAdapter);
+    db.query("INSERT INTO files VALUES('h','/archive/codex/pc/denied-source',1,1)").run();
+    let reads=0;
+    const turn={...turnOf(fixture),firstTokenOnly:true,canReadSource:()=>false,firstTokenReader:{read(){reads++;throw new Error("denied read");},forget(){}}};
+    const before=db.query("SELECT * FROM response_time_queue").all();
+    runBackgroundTurn(turn);
+    expect(reads).toBe(0);
+    let physicalCalls=0;
+    advanceFirstTokenTimes(db,{adapters:[codexFirstTokenAdapter],canReadSource:()=>false,reader:turn.firstTokenReader,
+      physicalPath(){physicalCalls++;throw new Error("denied physical source resolution");}});
+    expect(physicalCalls).toBe(0);
+    expect(db.query("SELECT * FROM response_time_queue").all()).toEqual(before);
+    expect(before.length).toBeGreaterThan(0);
+  } finally {fixture.teardown();}
+});

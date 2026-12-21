@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { initializeOnboarding } from "../config/onboarding";
 import { Worker } from "node:worker_threads";
 import type { CurrentConfig } from "./current/registry";
 import type { BackgroundTurnResult } from "./background-jobs";
@@ -25,10 +27,12 @@ export function startAnalysisMaintenance(dbPath: string, config: () => CurrentCo
     /** Where this server's gauge journal is delivered; null keeps delivery off. */ journal?: () => JournalDeliveryTarget | null;
     /** Window answers to publish (data-read.ts): taken for a turn, given back when the turn did not store them. */
     answers?: { take(): WindowAnswer[]; giveBack(answers: readonly WindowAnswer[]): void } } = {}) {
+  if (dbPath !== ":memory:") initializeOnboarding(dbPath, fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0);
   const now = runtime.now ?? Date.now, setTimer = runtime.setTimeout ?? setTimeout, clearTimer = runtime.clearTimeout ?? clearTimeout;
   let continuation: ReturnType<typeof setTimeout> | undefined;
   let worker: Worker | null = null;
   let running = false, stopped = false, pending = false, retryAfter = 0;
+  let networkInFlight = false, nativeInFlight = false;
   let firstTokenPending = false, firstTokenOnly = false, lastTurnFull = false, lastFullTurn = -Infinity;
   let idle: Promise<void> = Promise.resolve();
   let release: () => void = () => {};
@@ -36,6 +40,8 @@ export function startAnalysisMaintenance(dbPath: string, config: () => CurrentCo
   let sentAnswers: WindowAnswer[] = [], moreAnswers = false;
   const finish = (result: AnalysisMaintenanceResult = { catchUpNeeded: false, errors: {} }) => {
     running = false; release();
+    if (result.networkInFlight !== undefined) networkInFlight = result.networkInFlight;
+    if (result.nativeInFlight !== undefined) nativeInFlight = result.nativeInFlight;
     if (!result.answersStored && sentAnswers.length) runtime.answers?.giveBack(sentAnswers);
     sentAnswers = [];
     if (moreAnswers && result.answersStored) pending = true;
@@ -77,14 +83,17 @@ export function startAnalysisMaintenance(dbPath: string, config: () => CurrentCo
         if (worker !== next || stopped) return;
         worker = null;
         retryAfter = now() + 5000;
-        void next.terminate().finally(() => finish());
+        void next.terminate().finally(() => { networkInFlight = false; nativeInFlight = false; finish(); });
         console.warn("[tokenAtlas background] writer interrupted; its queues resume");
       };
       next.on("error", failed);
       next.on("exit", failed);
-      next.on("message", (result: AnalysisMaintenanceResult | { type: "first-token-ready" }) => {
+      next.on("message", (result: AnalysisMaintenanceResult | { type: "first-token-ready"; inFlight?: boolean } | { type: "network-idle" }) => {
         if (worker !== next || stopped) return;
-        if ("type" in result) { firstTokenPending = true; if (!running) dispatch(); }
+        if ("type" in result) {
+          if (result.type === "network-idle") { networkInFlight = false; return; }
+          nativeInFlight = result.inFlight ?? false; firstTokenPending = true; if (!running) dispatch();
+        }
         else finish(result);
       });
       next.unref();
@@ -107,7 +116,7 @@ export function startAnalysisMaintenance(dbPath: string, config: () => CurrentCo
     worker.postMessage({ config: config(), firstTokenOnly, journal: runtime.journal?.() ?? null, answers: sentAnswers });
   };
   const update = () => { if (!stopped) { pending = true; dispatch(); } };
-  return { update, get pending() { return pending || firstTokenPending; }, get running() { return running; }, waitForIdle: () => idle,
+  return { update, get pending() { return pending || firstTokenPending; }, get running() { return running || networkInFlight || nativeInFlight; }, waitForIdle: () => idle,
     async close() {
       stopped = true;
       if (continuation) { clearTimer(continuation); continuation = undefined; }

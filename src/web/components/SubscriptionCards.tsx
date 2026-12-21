@@ -420,6 +420,7 @@ function SubscriptionCard({
           {card.paceRatio != null ? `${card.paceRatio.toFixed(2)}×` : "—"}
         </span>
       </div>
+      {(noGauge || !hasData) && <span className="sub-card-compact-note">{noGauge ? t("API equivalent", "Ekwiwalent API") : card.emptyReason ?? t("No reading", "Brak odczytu")}</span>}
       {!noGauge && <Meter used={used} elapsed={elapsed} color={card.spent ? "var(--crit)" : providerColor(card.vendor)} dim={stale} share={share} />}
       {share && <div className="sub-card-share-key" title={share.title}>
         {share.split && <i className="limit-share-mine" />}

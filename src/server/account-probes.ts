@@ -1,3 +1,4 @@
+import { contextAccess } from "./onboarding";
 import { codexHeadlineWindowMinutes } from "../shared/codex-counters";
 import type { AppContext } from "./app-context-types";
 import { resolveSubscription, accountResolverOf } from "./account-scope";
@@ -141,6 +142,7 @@ export async function runCodexProbePoll(
   at: string = new Date().toISOString(),
   runner: CodexProbeRunner = runProbeCycle
 ): Promise<void> {
+  if (!contextAccess(ctx, "accountLimits")) return;
   refreshCodexDiscovery(ctx);
   const targets = probeTargets(ctx, at);
   if (targets.length === 0) return;
@@ -223,6 +225,7 @@ export function selectCodexPlanState(
 export async function handleAccountState(ctx: AppContext, req: Request): Promise<Response> {
   try {
     if (req.method === "POST") {
+      if (!contextAccess(ctx, "accountLimits")) return Response.json({ error: "Account access unavailable or paused" }, { status: 403 });
       if (firstImportPending) return preparingDataResponse();
       const result = await runProbeCycle(ctx.sqlite, probeTargets(ctx));
       return Response.json({ probe: result, rows: latestAccountState(ctx) });

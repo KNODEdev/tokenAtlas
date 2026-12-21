@@ -160,7 +160,7 @@ export function barStep(span: number, plotWidth: number) {
 export function drawnEnd(from: number, until: number, now: number) {
   return until <= now ? until : Math.min(until, Math.max(from + HOUR, now + Math.max(HOUR, (now - from) * 0.03)));
 }
-function ProjectWindowChart({ data, colors, hidden: controlled, cumulative = false, stacked = false, multiplier = 1, percent = false }: {
+export function ProjectWindowChart({ data, colors, hidden: controlled, cumulative = false, stacked = false, multiplier = 1, percent = false }: {
   data: WindowProjectsResponse; colors: Map<string, string>; hidden?: ReadonlySet<string>; cumulative?: boolean; stacked?: boolean; multiplier?: number; percent?: boolean;
 }) {
   const { t, locale } = useI18n(), [ref, width] = useWidth(900), now = useMinuteNow();

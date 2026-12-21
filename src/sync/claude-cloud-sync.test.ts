@@ -175,3 +175,28 @@ describe("syncClaudeCloudSessions", () => {
     expect(fs.existsSync(f.events)).toBe(false);
   });
 });
+
+
+test("cloud pause finishes a session checkpoint and resumes the remaining sessions without duplicating it", async () => {
+  const f = fixture(), {remote,get} = provider({events:2,updatedAt:"2026-10-30T12:00:00Z"});
+  let allowed = true;
+  const request: CloudGet = async (url,headers) => {
+    const response = await get(url,headers);
+    if (new URL(url).pathname === "/v1/sessions") {
+      const body = JSON.parse(response.text);
+      body.data.push({...body.data[0],id:"session_cloud2"});
+      return {...response,text:JSON.stringify(body)};
+    }
+    if (url.includes("session_cloud1/events")) allowed = false;
+    return response;
+  };
+  const options = {...f.options(request),canContinue:()=>allowed};
+  await syncClaudeCloudSessions(options);
+  expect(f.lines(f.events)).toHaveLength(2);
+  expect(remote.calls.filter(url=>url.includes("session_cloud2/events"))).toHaveLength(0);
+  allowed = true;
+  await syncClaudeCloudSessions(options);
+  expect(f.lines(f.events)).toHaveLength(2);
+  expect(remote.calls.filter(url=>url.includes("session_cloud1/events"))).toHaveLength(1);
+  expect(remote.calls.filter(url=>url.includes("session_cloud2/events"))).toHaveLength(1);
+});

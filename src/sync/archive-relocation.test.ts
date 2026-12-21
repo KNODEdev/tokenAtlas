@@ -257,3 +257,21 @@ describe("archive relocation staging", () => {
     expect(fs.existsSync(path.join(f.destination, "codex", "profile", "linked.jsonl"))).toBe(false);
   });
 });
+
+
+test("pausing relocation yields between completed files and resumes verified durable copies", async () => {
+  const f=fixture();
+  let state=startArchiveRelocation(f.source,f.destination,{stateDirectory:f.stateDirectory});
+  state=await advanceArchiveRelocation(state.jobId,{stateDirectory:f.stateDirectory,canContinue:()=>false});
+  expect(state.entries.filter(entry=>entry.status==="copied"||entry.status==="verified")).toHaveLength(0);
+  let checks=0;
+  state=await advanceArchiveRelocation(state.jobId,{stateDirectory:f.stateDirectory,canContinue:()=>checks++===0});
+  const completed=state.entries.filter(entry=>entry.status==="copied"||entry.status==="verified");
+  expect(completed).toHaveLength(1);
+  const first=completed[0]!;const bytes=fs.readFileSync(path.join(f.destination,first.relative));
+  state=await advanceArchiveRelocation(state.jobId,{stateDirectory:f.stateDirectory,canContinue:()=>false});
+  expect(state.entries.filter(entry=>entry.status==="copied"||entry.status==="verified")).toHaveLength(1);
+  state=await drive(state,f.stateDirectory);
+  expect(state.phase).toBe("ready-to-switch");
+  expect(fs.readFileSync(path.join(f.destination,first.relative))).toEqual(bytes);
+});

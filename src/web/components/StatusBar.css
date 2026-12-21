@@ -1,8 +1,7 @@
-/* Details panel: state on the left, events to act on in the right column (wide enough for one-line items). It reaches down to the
-   bottom of the window (header and strip take about 140px); each column scrolls on its own beyond that. */
-.status-details-columns { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(440px, 1fr); padding: 0; }
+/* Details panel: state on the left, events to act on in the right column (wide enough for one-line items). It fits its content; long columns scroll within the available viewport. */
+.status-details-columns { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); padding: 0; }
 .status-details-state,
-.status-details-events { height: calc(100vh - 140px); overflow-y: auto; align-content: start; display: grid; }
+.status-details-events { max-height: calc(100vh - var(--s-12) * 4); overflow-y: auto; align-content: start; display: grid; }
 .status-details-state { padding: var(--s-4) var(--s-9) var(--s-6); gap: var(--s-5); }
 .status-details-events { padding: var(--s-6) var(--s-8) var(--s-6); gap: var(--s-6); border-left: var(--rule); }
 .status-details-events h3 { margin: 0; font-size: var(--fs-5); font-weight: var(--fw-semibold); color: var(--text); }

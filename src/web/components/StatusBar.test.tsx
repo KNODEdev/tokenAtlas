@@ -29,6 +29,52 @@ test("the bar is always present, and an idle application says its data is curren
   expect(html).not.toContain("aria-valuenow");
 });
 
+test("persisted pause overrides queued busy work without animated summary progress", () => {
+  const background = { paused: true, pausing: false };
+  const pending = { observedAt: 1, observationStartedAt: 1, busy: true, unavailable: false, providers: [], progress: [],
+    reports: { pending: 3, failed: 0, truncated: false, views: [{ view: "capacity", pending: 3, failed: 0 }] } } as Snapshot;
+  expect(line({ background, activity: { data: pending, unavailable: false }, waitingForSubscriptions: true, staleAt: 1 }))
+    .toMatchObject({ tone: "unknown", title: "Background work paused", progress: null });
+  expect(line({ background, activity: { data: pending, unavailable: false } }).detail).toContain("3 views queued");
+  const html = render({ background, waitingForSubscriptions: true,
+    rebuild: { job: { ...job, state: "queued" }, unavailable: false } });
+  const summary = html.slice(html.indexOf("<summary"), html.indexOf("</summary>"));
+  expect(summary).toContain("Background work paused");
+  expect(summary).not.toContain("Preparing data in the background");
+  expect(summary).not.toContain("animation:");
+  expect(summary).not.toContain("aria-valuenow");
+  expect(html).toContain("status-details-state"); expect(html).toContain("data-status-events");
+});
+
+test("pausing reports the current operation instead of claiming queued work is running", () => {
+  const background = { paused: true, pausing: true };
+  expect(line({ background, waitingForSubscriptions: true })).toMatchObject({ tone: "busy", title: "Pausing background work", progress: null });
+  const sync = { ...idle, running: true, started_at: "2026-09-18T10:00:00Z",
+    run: { progress: { phase: "publish", vendor: "codex", completed: 11, total: 42 },
+      scope: { kind: "all" }, mode: "incremental", vendors: [] } } as unknown as SyncStatus;
+  const html = render({ background, sync });
+  const summary = html.slice(html.indexOf("<summary"), html.indexOf("</summary>"));
+  expect(summary).toContain("Pausing background work");
+  expect(summary).toContain("Completing the current operation. No new work will start.");
+  expect(summary).not.toContain("Preparing data in the background");
+  expect(summary).not.toContain("aria-valuenow");
+  expect(html.indexOf('data-sync-vendor="codex"')).toBeGreaterThan(html.indexOf("status-details-state"));
+});
+
+test("pause keeps failures and warnings visible rather than reporting ready data", () => {
+  const background = { paused: true, pausing: false };
+  const sync = { ...idle, run: { status: "failure", error: "disk full", finishedAt: null } } as unknown as SyncStatus;
+  expect(line({ background, sync, waitingForSubscriptions: true })).toMatchObject({ tone: "error", title: "Last synchronization failed" });
+  expect(line({ background, rebuild: { job: { ...job, state: "error", error: "broken source" }, unavailable: false } }))
+    .toMatchObject({ tone: "error", title: "Data rebuild stopped" });
+  const missingRates = { tokens: 1, models: [{ model: "new-model", observed_provider: "openai", rate_vendor: "openai", tokens: 1 }] };
+  expect(line({ background, missingRates, waitingForSubscriptions: true })).toMatchObject({ tone: "warn", title: "New model without a price" });
+  const failed = { observedAt: 1, observationStartedAt: 1, busy: true, unavailable: false, providers: [], progress: [],
+    reports: { pending: 2, failed: 1, truncated: false, views: [{ view: "capacity", pending: 2, failed: 1 }] } } as Snapshot;
+  expect(line({ background, activity: { data: failed, unavailable: false } })).toMatchObject({ tone: "warn", title: "Background work paused", progress: null });
+  expect(line({ background, activity: { data: failed, unavailable: false } }).detail).toContain("Capacity: 1 failed");
+});
+
 test("a rebuild's reports step shows its measured count; queued steps never invent a percentage", () => {
   const html = render({ rebuild: { job, unavailable: false } });
   expect(html).toContain("Data rebuild · 3/3 Reports");

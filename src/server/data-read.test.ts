@@ -863,3 +863,22 @@ test("identical codex-accounting reads share one build; a lost or answered build
     expect(worker.work).toHaveLength(3);
   } finally { clock.mockRestore(); read.close(); close(); }
 });
+
+test("pause stops queued screen preparation after the current reader and keeps committed answers readable", async () => {
+  const {ctx,close} = fixture(), worker = new FakeWorker();
+  let allowed = true;
+  const read = createDataRead(() => worker as unknown as Worker,{workers:1,canStart:()=>allowed});
+  const second = url + "&account=second";
+  try {
+    expect((await read(ctx,new Request(url))).status).toBe(202);
+    expect((await read(ctx,new Request(second))).status).toBe(202);
+    expect(worker.work).toHaveLength(1);
+    allowed = false;
+    worker.reply({report:envelope({tokens:25})}); await settle();
+    expect(read.isRunning()).toBe(false); expect(worker.work).toHaveLength(1);
+    expect((await read(ctx,new Request(url))).status).toBe(200);
+    allowed = true; read.resume(); expect(worker.work).toHaveLength(2);
+    worker.reply({report:envelope({tokens:50})}); await read.whenIdle();
+    expect((await (await read(ctx,new Request(second))).json()).tokens).toBe(50);
+  } finally { await read.close(); close(); }
+});

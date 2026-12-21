@@ -31,6 +31,8 @@ export interface AppContext {
   sqlite: Database;
   dbPath?: string;
   syncRunner?: SyncProcessRunner;
+  onboardingInFlight?: () => boolean;
+  onboardingChanged?: () => void;
   refreshLiveReadings?: LiveReadingsRefresh["run"];
   /** "Connect Claude" sign-ins started from the probe notices (`claude-login.ts`). */
   claudeLogin?: ClaudeLoginService;

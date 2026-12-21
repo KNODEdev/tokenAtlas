@@ -1,5 +1,5 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, type SetupState, type SourcePreview } from "../lib/api";
+import { api, type SourcePreview, type SetupState } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { Disclosure, Dropdown, ErrorState, GhostButton, HelpDot, Pill } from "../components/ui";
 import { LoadingStatus } from "../components/LoadingStatus";
@@ -11,6 +11,9 @@ import { requestTourAfterConsent } from "../lib/guided-tour";
 import { SetupSources, setupDeclarations, useDatabaseMove, type SetupRow } from "./Setup";
 import "../components/AppHeader.css";
 import "./FirstRun.css";
+import type { OnboardingAccess, OnboardingState } from "../../shared/onboarding";
+import { confirmFirstRun } from "../lib/onboarding";
+import { AccessChoices, AccessSummary, WelcomePurpose } from "../components/Onboarding";
 
 type FolderKey = "archive" | "config" | "database" | "temporary" | "snapshot";
 
@@ -22,29 +25,21 @@ function shortPath(value: string, home?: string): string {
   return value.slice(0, base.length).toLowerCase() === base.toLowerCase() && /^[\\/]/.test(rest) ? `~${rest}` : value;
 }
 
-/** Bytes as the consent screen shows them: MB below one gigabyte, otherwise GB. */
+/**
+ * The view before the application: one centred panel with every folder the app uses. Purposes sit
+ * in HelpDots so the paths stay readable. Rows only collect changes; the one button applies them all,
+ * and on a clean machine it also creates the suggested archive.
+ */
 function size(bytes: number, locale: string): string {
   const gb = bytes >= 1e9;
   return `${(bytes / (gb ? 1e9 : 1e6)).toLocaleString(locale, { maximumFractionDigits: 1 })} ${gb ? "GB" : "MB"}`;
 }
 
-/**
- * The view before the application: one centred panel. On a new installation it first says what the app will
- * copy and whom it will contact, and nothing starts before the user agrees (TALK-001 D3/D7/D11); the folders
- * sit under "Change folders". Purposes sit in HelpDots so the paths stay readable. Rows only collect changes;
- * the one button applies them all, and on a clean machine it also creates the suggested archive.
- */
-export function FirstRun({ onDone }: { onDone: () => void }) {
+export function FirstRun({ onDone, onboarding }: { onDone: () => void; onboarding: OnboardingState }) {
   const { language, setLanguage, t, locale } = useI18n();
   const state = useAsync(() => api.setup(), []);
   const data: SetupState | null = state.data ?? null;
-  // Only an installation whose first import still waits asks for consent; a configured one keeps the folder view (D10).
-  const status = useAsync(() => api.setupStatus(), []);
-  const consent = status.data?.locations_confirmed === false;
-  const preview = useAsync(() => consent ? api.setupPreview() : Promise.resolve(null), [consent]);
-  const [readings, setReadings] = useState(true);
-  const [cloud, setCloud] = useState(false);
-  const [folders, setFolders] = useState(false);
+  const preview = useAsync(() => api.setupPreview(), []);
   const [rows, setRows] = useState<SetupRow[]>([]);
   const [pending, setPending] = useState<Record<FolderKey, string>>({ archive: "", config: "", database: "", temporary: "", snapshot: "" });
   const [archiveAction, setArchiveAction] = useState<"create" | "connect">("create");
@@ -52,6 +47,9 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
+  const [step, setStep] = useState(0);
+  const [access, setAccess] = useState<OnboardingAccess>(onboarding.access);
+  const [accepted, setAccepted] = useState(false);
   const [initialSources, setInitialSources] = useState("");
   const [done, setDone] = useState<{ wrote: string[]; restart: string | null } | null>(null);
   const databaseMove = useDatabaseMove();
@@ -82,25 +80,26 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
   // Order matters: the temporary folder applies at once, declarations and folders are written next, and
   // a database move goes last because it restarts the server. Folders confirmed after a restart only.
   const start = async () => {
-    if (!data) return;
+    if (!data || !accepted || step !== 2 || busy) return;
     setBusy(true);
     setErr(null);
     try {
       if (value("temporary")) await api.saveTemporaryDirectory(value("temporary"));
       let restartReason: string | null = null, wrote: string[] = [];
-      if (folderChanged || sourcesEdited || !data.configured) {
+      if (folderChanged || sourcesEdited || !data.configured || access.localHistory || access.cloudHistory) {
         const archive = value("archive") || (createDefault ? data.archive.root : "");
         // Accounts come from each provider's login; a subscription that names no account would never
         // match one and only shadow the real account, so the first save declares sources alone.
         const declarations = setupDeclarations(rows);
+        const subscriptions = declarations.subscriptions.filter(subscription => subscription.account);
         const res = await api.setupSave({
           archive: archive || null,
           ...(archive ? { archiveAction: value("archive") ? archiveAction : "create" } : {}),
           // An inherited configuration folder must be named, or choosing the archive would move it.
           config: value("config") || (createDefault && data.config.explicit ? data.config.root : null),
           snapshot: value("snapshot") || null,
-          ...declarations,
-          subscriptions: declarations.subscriptions.filter((subscription) => subscription.account),
+          sources: declarations.sources,
+          ...(subscriptions.length ? { subscriptions } : {}),
         });
         wrote = res.wrote;
         if (res.restart_required) restartReason = res.restart_reason;
@@ -111,9 +110,8 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
         return;
       }
       if (restartReason) { setDone({ wrote, restart: restartReason }); return; }
-      await api.confirmLocations(consent ? { limit_readings: readings, cloud_import: cloud } : {});
-      // The tour opens with the application, while the import runs (TALK-001 D13).
-      if (consent) requestTourAfterConsent();
+      await confirmFirstRun(access, () => api.confirmLocations({ limit_readings: access.accountLimits, cloud_import: access.cloudHistory }));
+      if (onboarding.required) requestTourAfterConsent();
       onDone();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -141,112 +139,118 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
             ))}
           </div>
         </div>
+        <ol className="onboarding-steps" aria-label={t("First start", "Pierwszy start")}>
+          {[t("Purpose", "Cel"), t("Data and access", "Dane i dostęp"), t("Summary", "Podsumowanie")].map((label, index) =>
+            <li key={label} aria-current={step === index ? "step" : undefined} className={step > index ? "is-done" : undefined}><span>{index + 1}</span>{label}</li>)}
+        </ol>
         {state.error ? <ErrorState message={state.error} onRetry={state.reload} />
-          : !data || (!status.data && !status.error) ? <div className="first-run-loading"><LoadingStatus label={t("Checking what this machine knows about itself", "Sprawdzam, co ta maszyna o sobie wie")} /></div>
+          : !data ? <div className="first-run-loading"><LoadingStatus label={t("Checking what this machine knows about itself", "Sprawdzam, co ta maszyna o sobie wie")} /></div>
           : done ? <Saved done={done} onDone={onDone} />
           : <>
+          {step === 0 && <WelcomePurpose />}
+          {step === 1 && <>
+            <div className="first-run-head"><h1 className="first-run-title is-step">{t("Choose data and access", "Wybierz dane i dostęp")}</h1></div>
+            <p className="onboarding-lead">{t("Local history is enough to start. Network connections are optional.", "Na początek wystarczy lokalna historia. Połączenia sieciowe są opcjonalne.")}</p>
+            <AccessChoices access={access} onChange={setAccess} />
+            <ConsentFacts preview={preview.data ?? null} error={preview.error} archive={data.archive.root} home={data.home}
+              readings={access.accountLimits} cloud={access.cloudHistory} locale={locale} />
+            <details className="onboarding-folders"><summary>{t("Advanced: folders, profiles and subscriptions", "Zaawansowane: foldery, profile i subskrypcje")}</summary>
             <div className="first-run-head">
-              <h1 className="first-run-title">{consent ? t("What tokenAtlas will do", "Co zrobi tokenAtlas") : t("Where tokenAtlas keeps its data", "Gdzie tokenAtlas trzyma dane")}</h1>
+              <h2 className="first-run-title">{t("Where tokenAtlas keeps its data", "Gdzie tokenAtlas trzyma dane")}</h2>
               <span className="first-run-machine">{data.machine} / {data.login}</span>
             </div>
-            {consent ? <p className="first-run-lead">
-              {t("Nothing is copied or sent until you agree.", "Nic nie jest kopiowane ani wysyłane, dopóki się nie zgodzisz.")}{" "}
-              <HelpDot label={t("Antivirus", "Antywirus")}>{t(
-                "An antivirus may react while the app reads sign-in files and many session files. Everything it reads and contacts is listed here; sign-ins stay on this computer and go only to their own provider.",
-                "Antywirus może zareagować, gdy aplikacja czyta pliki logowania i wiele plików sesji. Wszystko, co czyta i z czym się łączy, jest wypisane tutaj; logowania zostają na tym komputerze i trafiają tylko do swojego dostawcy.")}</HelpDot>
-            </p> : <p className="first-run-lead">
+            <p className="first-run-lead">
               {createDefault
                 ? t("The defaults are ready: save to create the archive and start.", "Domyślne ustawienia są gotowe: zapisz, aby utworzyć archiwum i zacząć.")
                 : t("Check the folders before the first import; the defaults usually fit.", "Sprawdź foldery przed pierwszym importem; domyślne zwykle pasują.")}
-            </p>}
+            </p>
             {/* A missing archive is said on its row; the server's reason then only repeats it. */}
             {data.reason && data.archive.exists && <p className="first-run-reason" role="alert">{data.reason}</p>}
-            {consent && <ConsentFacts preview={preview.data ?? null} error={preview.error} archive={data.archive.root} home={data.home}
-              readings={readings} setReadings={setReadings} cloud={cloud} setCloud={setCloud} disabled={busy} locale={locale} />}
-            {consent && <div className="first-run-advanced">
-              <Disclosure open={folders} onToggle={() => setFolders((open) => !open)} controls="first-run-folders">
-                {t("Change folders", "Zmień foldery")}
-              </Disclosure>
-            </div>}
-            {(!consent || folders) && <div id="first-run-folders">
-              <div className="first-run-rows">
-                <Group title={t("Source data", "Dane źródłowe")}
-                  hint={t("One computer: keep the default folder. Several computers: choose a network or synced folder, the same one on each computer; the configuration follows the archive.",
-                    "Jeden komputer: zostaw domyślny folder. Kilka komputerów: wskaż folder sieciowy lub synchronizowany, ten sam na każdym komputerze; konfiguracja idzie za archiwum.")} />
-                {row("archive", {
-                  path: data.archive.root,
-                  status: archiveKind === "missing" || archiveKind === "empty" ? <Pill tone="accent">{t("new", "nowe")}</Pill>
-                    : archiveKind === "other" ? <Pill tone="warn">{t("not empty", "niepusty")}</Pill> : null,
-                  note: createDefault ? t("Created on save. Several computers? Choose a shared network folder (Change…).",
-                    "Powstanie przy zapisie. Kilka komputerów? Wskaż wspólny folder sieciowy (Zmień…).")
-                    : archiveKind === "other" && !value("archive") ? t("This folder holds other files. Choose an empty folder (Change…).",
-                    "Ten folder zawiera inne pliki. Wskaż pusty folder (Zmień…).") : null,
-                  extra: (
-                    <Dropdown ariaLabel={t("Archive operation", "Operacja archiwum")} value={archiveAction} disabled={busy}
-                      onChange={value => setArchiveAction(value as "create" | "connect")} className="ui-input" options={[
-                        { value: "create", label: t("Create in an empty folder", "Utwórz w pustym folderze") },
-                        { value: "connect", label: t("Connect an existing archive", "Podłącz istniejące archiwum") },
-                      ]} />
-                  ),
-                  explanation: t("Provider originals from every computer; the whole history is rebuilt from them. Worth a backup.",
-                    "Oryginały od dostawców ze wszystkich komputerów; z nich odtwarza się całą historię. Warto mieć kopię."),
-                })}
-                {row("config", {
-                  path: data.config.root,
-                  status: data.config.present.length > 0 ? null : createDefault
-                    ? <Pill tone="accent">{t("new", "nowa")}</Pill>
-                    : <Pill tone="warn">{t("missing", "brak")}</Pill>,
-                  explanation: t("Subscriptions, projects, account periods: the same rules on every computer. Inside the archive by default.",
-                    "Subskrypcje, projekty, okresy kont: te same zasady na każdym komputerze. Domyślnie w archiwum."),
-                })}
-                <Group tone="neutral" badge={t("local", "lokalne")} title={t("This computer only", "Tylko ten komputer")}
-                  hint={t("Local disk, never synced: each computer builds its own from the shared archive.",
-                    "Dysk lokalny, bez synchronizacji: każdy komputer buduje własne ze wspólnego archiwum.")} />
-                {row("database", {
-                  path: data.snapshot.database, placeholder: data.snapshot.database.replace(/[/\\][^/\\]+$/, ""),
-                  explanation: t("This computer's results and import progress. The move copies it; the original stays as a backup.",
-                    "Wyliczenia i postęp importu tego komputera. Przeniesienie kopiuje bazę; oryginał zostaje jako kopia."),
-                })}
-                {data.temporary && row("temporary", {
-                  path: data.temporary.root,
-                  explanation: t("Disposable working files; can be emptied while the app is stopped.",
-                    "Pliki robocze do wyrzucenia; można je czyścić, gdy aplikacja jest zatrzymana."),
-                })}
-                {row("snapshot", {
-                  path: data.snapshot.root,
-                  explanation: t("Database copy taken before a migration. Beside the database.",
-                    "Kopia bazy przed migracją. Obok bazy."),
-                })}
-                <div className="first-run-row">
-                  <div className="first-run-label">
-                    {t("Sources", "Źródła")}
-                    <HelpDot label={t("Sources", "Źródła")}>{t("Detected provider folders; new sessions are copied to the archive.",
-                      "Wykryte foldery dostawców; nowe sesje trafiają do archiwum.")}</HelpDot>
-                  </div>
-                  <div className="first-run-sources">
-                    {data.live.some((l) => l.exists)
-                      ? data.live.filter((l) => l.exists).map((l) => <span key={l.vendor} title={l.path}><Pill dot>{l.vendor}</Pill></span>)
-                      : <Pill tone="warn">{t("none found", "nie znaleziono")}</Pill>}
-                  </div>
-                  <div />
+            <div className="first-run-rows">
+              <Group title={t("Source data", "Dane źródłowe")}
+                hint={t("One computer: keep the default folder. Several computers: choose a network or synced folder, the same one on each computer; the configuration follows the archive.",
+                  "Jeden komputer: zostaw domyślny folder. Kilka komputerów: wskaż folder sieciowy lub synchronizowany, ten sam na każdym komputerze; konfiguracja idzie za archiwum.")} />
+              {row("archive", {
+                path: data.archive.root,
+                status: archiveKind === "missing" || archiveKind === "empty" ? <Pill tone="accent">{t("new", "nowe")}</Pill>
+                  : archiveKind === "other" ? <Pill tone="warn">{t("not empty", "niepusty")}</Pill> : null,
+                note: createDefault ? t("Created on save. Several computers? Choose a shared network folder (Change…).",
+                  "Powstanie przy zapisie. Kilka komputerów? Wskaż wspólny folder sieciowy (Zmień…).")
+                  : archiveKind === "other" && !value("archive") ? t("This folder holds other files. Choose an empty folder (Change…).",
+                  "Ten folder zawiera inne pliki. Wskaż pusty folder (Zmień…).") : null,
+                extra: (
+                  <Dropdown ariaLabel={t("Archive operation", "Operacja archiwum")} value={archiveAction} disabled={busy}
+                    onChange={value => setArchiveAction(value as "create" | "connect")} className="ui-input" options={[
+                      { value: "create", label: t("Create in an empty folder", "Utwórz w pustym folderze") },
+                      { value: "connect", label: t("Connect an existing archive", "Podłącz istniejące archiwum") },
+                    ]} />
+                ),
+                explanation: t("Provider originals from every computer; the whole history is rebuilt from them. Worth a backup.",
+                  "Oryginały od dostawców ze wszystkich komputerów; z nich odtwarza się całą historię. Warto mieć kopię."),
+              })}
+              {row("config", {
+                path: data.config.root,
+                status: data.config.present.length > 0 ? null : createDefault
+                  ? <Pill tone="accent">{t("new", "nowa")}</Pill>
+                  : <Pill tone="warn">{t("missing", "brak")}</Pill>,
+                explanation: t("Subscriptions, projects, account periods: the same rules on every computer. Inside the archive by default.",
+                  "Subskrypcje, projekty, okresy kont: te same zasady na każdym komputerze. Domyślnie w archiwum."),
+              })}
+              <Group tone="neutral" badge={t("local", "lokalne")} title={t("This computer only", "Tylko ten komputer")}
+                hint={t("Local disk, never synced: each computer builds its own from the shared archive.",
+                  "Dysk lokalny, bez synchronizacji: każdy komputer buduje własne ze wspólnego archiwum.")} />
+              {row("database", {
+                path: data.snapshot.database, placeholder: data.snapshot.database.replace(/[/\\][^/\\]+$/, ""),
+                explanation: t("This computer's results and import progress. The move copies it; the original stays as a backup.",
+                  "Wyliczenia i postęp importu tego komputera. Przeniesienie kopiuje bazę; oryginał zostaje jako kopia."),
+              })}
+              {data.temporary && row("temporary", {
+                path: data.temporary.root,
+                explanation: t("Disposable working files; can be emptied while the app is stopped.",
+                  "Pliki robocze do wyrzucenia; można je czyścić, gdy aplikacja jest zatrzymana."),
+              })}
+              {row("snapshot", {
+                path: data.snapshot.root,
+                explanation: t("Database copy taken before a migration. Beside the database.",
+                  "Kopia bazy przed migracją. Obok bazy."),
+              })}
+              <div className="first-run-row">
+                <div className="first-run-label">
+                  {t("Sources", "Źródła")}
+                  <HelpDot label={t("Sources", "Źródła")}>{t("Detected provider folders; new sessions are copied to the archive.",
+                    "Wykryte foldery dostawców; nowe sesje trafiają do archiwum.")}</HelpDot>
                 </div>
+                <div className="first-run-sources">
+                  {data.live.some((l) => l.exists)
+                    ? data.live.filter((l) => l.exists).map((l) => <span key={l.vendor} title={l.path}><Pill dot>{l.vendor}</Pill></span>)
+                    : <Pill tone="warn">{t("none found", "nie znaleziono")}</Pill>}
+                </div>
+                <div />
               </div>
-              <div className="first-run-advanced">
-                <Disclosure open={advanced} onToggle={() => setAdvanced((open) => !open)} controls="first-run-sources">
-                  {t("Advanced: profiles and subscriptions", "Zaawansowane: profile i subskrypcje")}
-                </Disclosure>
-                {advanced && <div id="first-run-sources">
-                  <SetupSources data={data} rows={rows} setRows={setRows} onError={setErr} Frame={Section} />
-                  {data.notes.length > 0 && <Section>
-                    <div className="first-run-section-title">{t("Check this", "Do sprawdzenia")}</div>
-                    <ul className="first-run-notes">{data.notes.map((n) => <li key={n}>{n}</li>)}</ul>
-                  </Section>}
-                </div>}
-              </div>
-            </div>}
+            </div>
+            <div className="first-run-advanced">
+              <Disclosure open={advanced} onToggle={() => setAdvanced((open) => !open)} controls="first-run-sources">
+                {t("Advanced: profiles and subscriptions", "Zaawansowane: profile i subskrypcje")}
+              </Disclosure>
+              {advanced && <div id="first-run-sources">
+                <SetupSources data={data} rows={rows} setRows={setRows} onError={setErr} Frame={Section} />
+                {data.notes.length > 0 && <Section>
+                  <div className="first-run-section-title">{t("Check this", "Do sprawdzenia")}</div>
+                  <ul className="first-run-notes">{data.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+                </Section>}
+              </div>}
+            </div>
+            </details>
+          </>}
+          {step === 2 && <>
+            <div className="first-run-head"><h1 className="first-run-title is-step">{t("Ready when you are", "Zacznij, kiedy chcesz")}</h1></div>
+            <AccessSummary access={access} archive={value("archive") || data.archive.root} />
+            <label className="onboarding-accept"><input type="checkbox" aria-label={t("Confirm selected access", "Potwierdź wybrany dostęp")} checked={accepted} onChange={event => setAccepted(event.target.checked)} />
+              {t("I confirm this access and the selected storage locations.", "Potwierdzam ten zakres dostępu i wybrane miejsca zapisu.")}</label>
+          </>}
             {error && <p className="first-run-error" role="alert">{error}</p>}
             <div className="first-run-foot">
-              <span className="first-run-foot-note">
+              {step > 0 && <span className="first-run-foot-note">
                 {editing !== null
                   ? t("Finish the open change first: Done or Cancel.", "Najpierw zakończ otwartą zmianę: Gotowe albo Anuluj.")
                   : changedLabels.length === 0
@@ -255,15 +259,15 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
                     <strong>{t("To save:", "Do zapisania:")}</strong> {changedLabels.join(", ")}.{" "}
                     {restarts && t("The app restarts, then you confirm the folders once more.", "Aplikacja uruchomi się ponownie, potem jeszcze raz potwierdzisz foldery.")}
                   </>}
-              </span>
-              <GhostButton emphasis onClick={start} disabled={busy || editing !== null || !!databaseMove.moving}>
+              </span>}
+              {step > 0 && <GhostButton onClick={() => setStep(value => value - 1)} disabled={busy || editing !== null}>{t("Back", "Wstecz")}</GhostButton>}
+              {step < 2 ? <GhostButton emphasis disabled={editing !== null} onClick={() => setStep(value => value + 1)}>{t("Continue", "Dalej")}</GhostButton> :
+              <GhostButton emphasis onClick={start} disabled={!accepted || busy || editing !== null || !!databaseMove.moving}>
                 {databaseMove.moving ? t("Moving the database…", "Przenoszę bazę…")
                   : busy ? t("Saving…", "Zapisuję…")
                   : restarts ? t("Save and restart", "Zapisz i uruchom ponownie")
-                  : consent ? t("I agree, start", "Zgadzam się, zacznij")
-                  : changedLabels.length || !data.configured ? t("Save and start", "Zapisz i zacznij")
-                  : t("Start with these folders", "Zacznij z tymi folderami")}
-              </GhostButton>
+                  : t("Start preparation and analysis", "Rozpocznij przygotowanie i analizę")}
+              </GhostButton>}
             </div>
           </>}
       </div>
@@ -271,13 +275,10 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
   );
 }
 
-/**
- * What the first import will copy and whom the app will contact, from a read-only scan of this computer (D11),
- * with the two network toggles (D4: cloud history off by default). Hosts sit on the rows; reasons in HelpDots.
- */
-function ConsentFacts({ preview, error, archive, home, readings, setReadings, cloud, setCloud, disabled, locale }: {
+/** A heading inside the folder list that says whether the folders below are shared or local; the advice sits in its HelpDot. */
+function ConsentFacts({ preview, error, archive, home, readings, cloud, locale }: {
   preview: SourcePreview | null; error: string | null; archive: string; home?: string; locale: string;
-  readings: boolean; setReadings: (on: boolean) => void; cloud: boolean; setCloud: (on: boolean) => void; disabled: boolean;
+  readings: boolean; cloud: boolean;
 }) {
   const { t } = useI18n();
   const readingHosts = preview?.readings.map(reading => reading.via_cli
@@ -314,7 +315,7 @@ function ConsentFacts({ preview, error, archive, home, readings, setReadings, cl
           "Tylko to, co jest tu wypisane, wychodzi z tego komputera, i dopiero po Twojej zgodzie. Oba przełączniki zmienisz później w Ustawieniach.")} />
       <div className="first-run-row">
         <label className="ui-check first-run-label">
-          <input type="checkbox" checked={readings} disabled={disabled} onChange={event => setReadings(event.target.checked)} />
+          <input type="checkbox" checked={readings} disabled />
           {t("Limit readings", "Odczyty limitów")}
           <HelpDot label={t("Limit readings", "Odczyty limitów")}>{t(
             "Asks each provider how much of your plan's limit is left, using the sign-in already on this computer. Without it the app still counts tokens and costs from the copied files.",
@@ -325,7 +326,7 @@ function ConsentFacts({ preview, error, archive, home, readings, setReadings, cl
       </div>
       <div className="first-run-row">
         <label className="ui-check first-run-label">
-          <input type="checkbox" checked={cloud} disabled={disabled} onChange={event => setCloud(event.target.checked)} />
+          <input type="checkbox" checked={cloud} disabled />
           {t("Claude cloud history", "Historia Claude z chmury")}
           <HelpDot label={t("Claude cloud history", "Historia Claude z chmury")}>{t(
             "Downloads your Claude Code sessions that ran in Anthropic's cloud, using your Claude Code sign-in. Off by default.",

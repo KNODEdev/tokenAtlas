@@ -1,3 +1,5 @@
+import { cloudProfiles } from "./claude-cloud-sync";
+import { accessAllowed, initializeOnboarding, historyAccessAllowed, cloudOnlyHistory } from "../config/onboarding";
 import { createVendorTelemetry } from "./vendor-progress";
 import { prepareVendorSources } from "./vendor-source-preparation";
 import { publishVendorStage } from "./vendor-stage-publication";
@@ -50,7 +52,7 @@ const ORPHAN_STAGE_MS = 24 * 60 * 60 * 1000;
 
 function finalStatus(result: SyncRunResult): SyncRunResult["status"] {
   const successes = result.vendors.filter((vendor) => vendor.status === "success").length;
-  const failures = result.vendors.filter((vendor) => vendor.status === "failure" ||
+  const failures = result.vendors.filter((vendor) => vendor.status === "failure" || vendor.status === "pending" ||
     (Array.isArray(vendor.diagnostics.pendingInputs)&&vendor.diagnostics.pendingInputs.length>0)).length;
   if (failures === 0) return "success";
   if (successes === 0) return "failure";
@@ -63,6 +65,12 @@ export class SyncCoordinator {
   private readonly adapters: VendorAdapters;
   private readonly mirror: NonNullable<SyncCoordinatorOptions["mirror"]>;
   private readonly configFingerprints: () => ConfigSnapshot;
+  private cloudOnly = false;
+  private cloudRoots: SyncFileRoot[] = [];
+  private mayContinue(): boolean {
+    return this.options.canContinue?.() ?? (this.cloudOnly ? accessAllowed(this.options.dbPath, "cloudHistory")
+      : !!this.options.adapters || accessAllowed(this.options.dbPath, "localHistory"));
+  }
   private readonly sourceFingerprint: (vendor: VendorId) => string;
   private readonly prepareStage: (sqlite: Database, onProgress?: RemapProgressHandler, tables?: readonly string[]) => void;
   private readonly refreshDerived: NonNullable<SyncCoordinatorOptions["refreshDerived"]>;
@@ -80,6 +88,10 @@ export class SyncCoordinator {
   private readonly discoverySteps=new Map<VendorId,Record<string,number>>();
   private readonly progressRegister: ProgressRegistry;
   constructor(private readonly options: SyncCoordinatorOptions) {
+    if (!options.adapters) {
+      initializeOnboarding(options.dbPath, fs.existsSync(options.dbPath) && fs.statSync(options.dbPath).size > 0);
+      if (!historyAccessAllowed(options.dbPath)) throw new Error("History access unavailable or paused");
+    }
     this.sqlite = new Database(options.dbPath, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE | constants.SQLITE_OPEN_URI);
     execWithBusyRetry(this.sqlite, "PRAGMA journal_mode = WAL");
     this.sqlite.exec("PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA mmap_size=268435456; PRAGMA temp_store=MEMORY");
@@ -106,6 +118,15 @@ export class SyncCoordinator {
     this.store.recoverInterrupted(this.now());
   }
   enter(request: SyncRequest): SyncExecution {
+    if (!this.active) {
+      this.cloudOnly = cloudOnlyHistory(this.options.dbPath);
+      this.cloudRoots = this.cloudOnly ? cloudProfiles(this.options.dbPath).map(profile => ({ path: profile.archiveDir, vendor: "claude", kind: "archive" })) : [];
+    }
+    if (this.cloudOnly) {
+      if (request.reparse || request.rebuildGeneration !== undefined) throw new Error("Local history permission is required for a history rebuild");
+      request = { ...request, mode: "incremental", scope: { kind: "vendor", vendor: "claude" }, collection: "archive" };
+    }
+    if (!this.mayContinue()) throw new Error("Background work paused or access unavailable");
     if(request.reparse && request.mode!=="incremental")throw new Error("Source rereading requires incremental publication");
     const alreadyRunning = this.active;
     if (alreadyRunning) {
@@ -142,7 +163,7 @@ export class SyncCoordinator {
         throw new Error(`Configured source archive is unavailable: ${ARCHIVE_ROOT}: ${String(error)}`);
       }
     }
-    this.queuedFiles=!this.options.adapters&&!this.options.sourceFingerprint&&!this.options.mirror
+    this.queuedFiles=(this.cloudOnly || !this.options.adapters&&!this.options.sourceFingerprint&&!this.options.mirror)
       &&request.mode==="incremental"&&!request.reparse;
     this.fileRoots=[];
     this.fileFailures=new Map();
@@ -158,7 +179,7 @@ export class SyncCoordinator {
       const freshCollectionTask=request.collection==="mirror-only"&&request.bootstrapRecoveryId
         ? `bootstrap-source:${request.bootstrapRecoveryId}`:null;
       if(freshCollectionTask&&!this.fileQueue.taskState(freshCollectionTask))this.fileQueue.reconcileLater();
-      const roots=(request.collection==="archive" ? archiveFileRoots() : syncFileRoots())
+      const roots=(this.cloudOnly ? this.cloudRoots : request.collection==="archive" ? archiveFileRoots() : syncFileRoots())
         .filter(root=>requestedVendors.includes(root.vendor));
       this.fileRoots=request.collection==="mirror-only" ? roots.filter(root=>root.kind==="source") : roots;
       // Collection copies originals only, so it lists only them; the archive is listed once, by
@@ -176,7 +197,7 @@ export class SyncCoordinator {
       }
       if(request.collection==="archive"&&request.bootstrapRecoveryId)
         this.fileQueue.revisitAcceptedForTask(`bootstrap:${request.bootstrapRecoveryId}`,roots,calculationInput);
-      if(requestedVendors.includes("claude")&&roots.some(root=>root.vendor==="claude"&&root.kind==="archive")) {
+      if(!this.cloudOnly&&requestedVendors.includes("claude")&&roots.some(root=>root.vendor==="claude"&&root.kind==="archive")) {
         this.claudeTimingDue=request.collection!=="mirror-only";
         // One-time pass for parser 4: files holding a limit refusal are read again (see the module).
         try {
@@ -551,6 +572,10 @@ export class SyncCoordinator {
       // Vendors form a queue: one vendor at a time goes through every stage, so its parser pool,
       // its stage and its publication never compete with another vendor's.
       for (const outcome of result.vendors) {
+        if (!this.mayContinue()) {
+          // A completed vendor publication is durable; the remaining queue is left for resume.
+          outcome.status = "pending"; continue;
+        }
         if (outcome.status !== "success") await processVendor(outcome);
       }
       const tail = 1 + result.vendors.length * 6;
@@ -561,11 +586,16 @@ export class SyncCoordinator {
         omitVerifiedQueueHints();
         return this.finalizeRun(result);
       }
+      if (!this.mayContinue()) {
+        result.error = "Background work paused; remaining sources stay queued";
+        result.afterRevisions = this.store.revisions();
+        return this.finalizeRun(result);
+      }
       if (this.claudeTimingDue) await this.claudeTimingPass(takeWriteLease, releaseWriteLease);
       await takeWriteLease(RUN_SCOPE);
       progress("attribution", tail);
       const derivedStarted = performance.now();
-      this.refreshDerived(this.sqlite, result, changedConfigDomains, affected,
+      if (!this.cloudOnly) this.refreshDerived(this.sqlite, result, changedConfigDomains, affected,
         phase => progress(phase, tail + ["attribution", "projects"].indexOf(phase)));
       result.derivedMs = Math.round(performance.now() - derivedStarted);
       progress("checkpoint", tail + 2);
@@ -573,7 +603,7 @@ export class SyncCoordinator {
         this.checkpointWal();
       progress("finalize", tail + 3);
       const acknowledge = () => {
-        result.afterRevisions = config.fingerprint !== this.store.configurationFingerprint()
+        result.afterRevisions = !this.cloudOnly && config.fingerprint !== this.store.configurationFingerprint()
           ? this.store.observeConfigDomains(config.fingerprint, config.domains, this.now()) : this.store.revisions();
       };
       acknowledge();
@@ -633,7 +663,7 @@ export class SyncCoordinator {
     const errors = result.vendors
       .filter((vendor) => vendor.error)
       .map((vendor) => `${vendor.vendor}: ${vendor.error}`);
-    result.error = errors.length > 0 ? errors.join("; ") : null;
+    result.error = errors.length > 0 ? errors.join("; ") : result.vendors.some(vendor => vendor.status === "pending") ? "Background work paused; remaining sources stay queued" : null;
     this.saveRun(result);
     return result;
   }

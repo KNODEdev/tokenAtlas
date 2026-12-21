@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-test("wizard re-save preserves v2 metadata and an unowned physical source", async () => {
+test("a sources-only wizard save preserves existing subscriptions and an unowned physical source", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"atlas-setup-v2-"));
   const config = path.join(root,"config"), archive = path.join(root,"archive");
   fs.mkdirSync(config); fs.mkdirSync(archive);
@@ -13,7 +13,7 @@ test("wizard re-save preserves v2 metadata and an unowned physical source", asyn
   fs.writeFileSync(accountsFile,JSON.stringify(original));
   const script = path.join(root,"save.ts");
   fs.writeFileSync(script,`import { saveSetup } from ${JSON.stringify(path.join(import.meta.dir,"setup.ts"))};
-    saveSetup({subscriptions:[],sources:[${JSON.stringify(source)}]}, {dbPath:${JSON.stringify(path.join(root,"atlas.sqlite"))}});`);
+    saveSetup({sources:[${JSON.stringify(source)}]}, {dbPath:${JSON.stringify(path.join(root,"atlas.sqlite"))}});`);
   try {
     const child = Bun.spawn([process.execPath,script],{env:{...process.env,TOKENATLAS_CONFIG:config,TOKENATLAS_ARCHIVE:archive,
       TOKENATLAS_LOCAL_STATE:path.join(root,"state")},stdout:"pipe",stderr:"pipe"});

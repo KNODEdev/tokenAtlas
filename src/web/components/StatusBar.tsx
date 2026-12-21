@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { firstImportMemory, firstImportProgress, publishFirstImport, remainingMinutes, type FirstImportProgress } from "../lib/first-import";
 import type { AppActivity as ActivitySnapshot } from "../../shared/app-activity";
+import type { OnboardingState } from "../../shared/onboarding";
 import type { AnalysisRebuildJob, SyncStatus } from "../lib/api";
 import { browserSafeDiagnostic } from "../lib/browserDiagnostic";
 import { getLocale, useI18n, type MessageTranslator } from "../lib/i18n";
@@ -20,7 +21,7 @@ import { AppActivityDetails, viewName } from "./AppActivity";
 import "./StatusBar.css";
 import { ClaudeConnect } from "./ClaudeConnect";
 import { CloudSessionsHelp } from "./CloudSessionsHelp";
-import { cloudActionTitle, cloudProblemAction, cloudSessionProblems, cloudSessionSignIns, useCloudSessions } from "../lib/cloud-sessions";
+import { cloudActionTitle, cloudProblemAction, cloudSessionProblems, cloudSessionProblemTargets, cloudSessionSignIns, useCloudSessions } from "../lib/cloud-sessions";
 import type { CloudSessionsResponse } from "../../shared/cloud-sessions";
 import { GhostButton } from "./ui";
 import { BOOTSTRAP_STAGES, bootstrapStageIndex, bootstrapStageLabel, DetailsChevron, LiveMark, RemapActivity,
@@ -35,6 +36,7 @@ export type StatusBarProps = {
   waitingForSubscriptions: boolean;
   stickyTop: number;
   compact?: boolean;
+  background?: OnboardingState["background"];
   onOpenSettings: () => void;
   /** Selects a subscription (a package notice's "Open subscription"). */
   onOpenAccount?: (account: string) => void;
@@ -56,9 +58,10 @@ function time(value: string): string {
  * here: the bar then shows the synchronization itself, with its sources and counts.
  */
 
-export function statusLine({ sync, syncUnavailable, rebuild, waitingForSubscriptions, activity, staleAt, missingRates, probeNotices, creditNotices, cloudSessions, cloudSessionsError, overall = null, tasks = [], now = Date.now(), t }: {
+export function statusLine({ sync, syncUnavailable, rebuild, waitingForSubscriptions, activity, staleAt, background, missingRates, probeNotices, creditNotices, cloudSessions, cloudSessionsError, overall = null, tasks = [], now = Date.now(), t }: {
   sync: SyncStatus | null; syncUnavailable: boolean; rebuild: Rebuild; waitingForSubscriptions: boolean;
   activity: { data: ActivitySnapshot | null; unavailable: boolean }; staleAt: number | null;
+  background?: OnboardingState["background"];
   /** Models in traffic without a price; an otherwise current state says so instead of "Data up to date". */
   missingRates?: MissingRateSummary | null;
   /** Accounts whose limit readings stopped until the user signs in again. */
@@ -75,15 +78,16 @@ export function statusLine({ sync, syncUnavailable, rebuild, waitingForSubscript
   t: MessageTranslator;
 }): StatusLine {
   const job = rebuild.job;
+  const pauseRequested = background?.paused || background?.pausing;
   if (!sync && syncUnavailable) return { tone: "unknown", title: t("Status unavailable", "Status niedostępny"),
     detail: t("Cannot reach the server. Retrying automatically.", "Brak połączenia z serwerem. Ponawiam automatycznie."), progress: null };
-  if (sync?.remap?.running) {
+  if (!pauseRequested && sync?.remap?.running) {
     const current = Math.max(0, Math.min(sync.remap.progress?.phase_index ?? 0, REMAP_PHASES));
     return { tone: "busy", title: t("Updating project assignments", "Aktualizuję przypisania projektów"),
       detail: `${browserSafeDiagnostic(sync.remap.message)} · ${t("stage", "etap")} ${current}/${REMAP_PHASES}`,
       progress: { completed: current, total: REMAP_PHASES }, startedAt: sync.remap.started_at };
   }
-  if (sync?.bootstrap?.running) {
+  if (!pauseRequested && sync?.bootstrap?.running) {
     const index = Math.max(0, bootstrapStageIndex(sync.bootstrap));
     const stage = BOOTSTRAP_STAGES[Math.min(index, BOOTSTRAP_STAGES.length - 1)]!.stage;
     return { tone: "busy", title: t("Preparing the local Atlas index", "Przygotowuję lokalny indeks Atlas"),
@@ -92,7 +96,7 @@ export function statusLine({ sync, syncUnavailable, rebuild, waitingForSubscript
           ? ` · ${t("no compatible snapshot, full safety ingest", "brak zgodnego snapshotu, pełny ingest bezpieczeństwa")}` : ""),
       progress: { completed: index, total: BOOTSTRAP_STAGES.length }, startedAt: sync.bootstrap.started_at };
   }
-  if (job && (job.state === "running" || job.state === "queued")) {
+  if (!pauseRequested && job && (job.state === "running" || job.state === "queued")) {
     const phase = job.phase === "reports" ? 2 : job.phase === "summaries" ? 1 : 0;
     const label = [t("Source files", "Pliki źródłowe"), t("Summaries", "Podsumowania"), t("Reports", "Raporty")][phase]!;
     const scope = job.range ? `${job.range.from} – ${job.range.until}` : t("entire history", "cała historia");
@@ -113,7 +117,7 @@ export function statusLine({ sync, syncUnavailable, rebuild, waitingForSubscript
   const views = activity.data?.reports.views.reduce((sum, view) => sum + view.pending, 0) ?? 0;
   const preparing = activity.data?.providers.filter(provider => [provider.register, provider.facts]
     .some(stage => stage && ["pending", "retiring", "backfill", "replay"].includes(stage.state))).map(provider => provider.provider) ?? [];
-  if (activity.data?.busy || waitingForSubscriptions || staleAt != null) {
+  if (!pauseRequested && (activity.data?.busy || waitingForSubscriptions || staleAt != null)) {
     // One short line: how many tasks of this stretch finished and the share of the whole; the details list them.
     const finished = tasks.filter(task => !task.entry).length;
     const failed = activity.data?.reports.views.filter(view => view.failed > 0) ?? [];
@@ -153,6 +157,17 @@ export function statusLine({ sync, syncUnavailable, rebuild, waitingForSubscript
     title: t("Last synchronization completed with issues", "Ostatnia synchronizacja zakończona z problemami"),
     detail: `${finished ? `${time(finished)} · ` : ""}${t("details show which sources were not read", "szczegóły pokazują, których źródeł nie odczytano")}`,
     progress: null };
+  if (pauseRequested) {
+    const failed = activity.data?.reports.views.filter(view => view.failed > 0) ?? [];
+    const detail = [background?.pausing
+      ? t("Completing the current operation. No new work will start.", "Kończę bieżącą operację. Nowe zadania nie wystartują.")
+      : t("Saved results and progress remain available.", "Zapisane wyniki i postęp pozostają dostępne."),
+      ...(views ? [`${views} ${t("views queued", "widoków w kolejce")}`] : []),
+      ...failed.map(view => `${viewName(view.view, t)}: ${view.failed} ${t("failed", "błąd")}`)].join(" · ");
+    return { tone: failed.length ? "warn" : background?.pausing ? "busy" : "unknown",
+      title: background?.pausing ? t("Pausing background work", "Wstrzymuję pracę w tle") : t("Background work paused", "Praca w tle wstrzymana"),
+      detail, progress: null };
+  }
   if (!sync) return { tone: "unknown", title: t("Checking status", "Sprawdzam stan"), detail: "", progress: null };
   const synchronized = finished ? `${t("last synchronization", "ostatnia synchronizacja")} ${time(finished)}` : t("no synchronization yet", "brak synchronizacji");
   const arrivals = creditNoticeSuffix(creditNotices);
@@ -233,6 +248,7 @@ export function StatusBar(props: StatusBarProps) {
   const activity = useAppActivity();
   const staleAt = useStaleReportTime();
   const { sync, rebuild, stickyTop, compact = false } = props;
+  const pauseRequested = props.background?.paused || props.background?.pausing;
   const missingRates = useMissingRates();
   const credit = useCreditNotices();
   const probeNotices = useProbeNotices();
@@ -272,6 +288,7 @@ export function StatusBar(props: StatusBarProps) {
   const alertRef = useRef<HTMLDivElement>(null);
   const elapsed = useElapsed(line.startedAt, line.tone === "busy" && !!line.startedAt);
   const state = <>
+    {pauseRequested && sync?.running && <PausedSyncSources sync={sync} />}
     {sync?.remap?.running && <RemapActivity remap={sync.remap} />}
     {sync?.bootstrap && (sync.bootstrap.running || sync.bootstrap.ok === false) && <StartupActivity bootstrap={sync.bootstrap} />}
     <AppActivityDetails {...props} data={activity.data} unavailable={activity.unavailable} staleAt={staleAt} tasks={tasks} />
@@ -308,7 +325,9 @@ export function StatusBar(props: StatusBarProps) {
         <div className="status-event-head">
           <strong className="is-warn">{cloudRead.error ? t("Cloud import status unavailable", "Status importu chmury niedostępny")
             : cloudActionTitle(cloudProblemAction(cloudProblems), t)}</strong>
-          <div className="status-event-actions"><CloudSessionsHelp problems={cloudProblems} /></div>
+          <div className="status-event-actions">{cloudSessionProblemTargets(cloudSessions).map((target, index) =>
+            <CloudSessionsHelp key={`${target.profile}:${index}`} profile={target.profile} problems={target.problems} />)}
+            {cloudRead.error && <CloudSessionsHelp problems={[cloudRead.error]} />}</div>
         </div>
         {!cloudRead.error && <span className="status-event-meta">{t("Claude cloud history incomplete", "Niepełna historia Claude z chmury")}</span>}
       </div>}
@@ -332,7 +351,7 @@ export function StatusBar(props: StatusBarProps) {
   );
   if (sync?.paused && !sync.running) return <StatusShell label={t("Import paused", "Import wstrzymany")} expand={t("Expand details", "Rozwiń szczegóły")}
     stickyTop={stickyTop} state={state} events={events} summary={<PausedImportSummary />} />;
-  if (sync?.running) {
+  if (sync?.running && !pauseRequested) {
     const job = rebuild.job;
     const context = job && (job.state === "running" || job.state === "queued") && sync.run?.rebuildGeneration === job.generation
       ? `${t("Data rebuild", "Przebudowa danych")} · 1/${REBUILD_PHASES} ${t("Source files", "Pliki źródłowe")}` : undefined;
@@ -341,7 +360,7 @@ export function StatusBar(props: StatusBarProps) {
       action={<>{flag}<ImportPauseButton paused={false} /></>}
       firstImport={importing ? { progress: first!, startedAt: sync.first_import!.started_at } : undefined} />;
   }
-  if (importing) return <StatusShell label={t("First history import", "Pierwszy import historii")} expand={t("Expand details", "Rozwiń szczegóły")}
+  if (importing && !pauseRequested) return <StatusShell label={t("First history import", "Pierwszy import historii")} expand={t("Expand details", "Rozwiń szczegóły")}
     stickyTop={stickyTop} state={state} events={events}
     summary={<FirstImportSummary progress={first!} startedAt={sync!.first_import!.started_at} current={t("preparing views", "przygotowuję widoki")} action={flag} />} />;
   const measured = line.progress && line.progress !== "indeterminate" ? line.progress : null;
@@ -374,6 +393,11 @@ export function StatusBar(props: StatusBarProps) {
       </>}
       state={state} events={events} />
   );
+}
+
+function PausedSyncSources({ sync }: { sync: SyncStatus }) {
+  const view = useSyncView(sync);
+  return <SyncSources view={view} />;
 }
 
 /** A running synchronization keeps the same bar and details; its sources lead the state column. */
