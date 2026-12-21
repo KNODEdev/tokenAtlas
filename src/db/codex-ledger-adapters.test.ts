@@ -4,7 +4,7 @@ import { describe, expect, test, spyOn } from "bun:test";
 import { Database } from "./sqlite";
 import { createCodexLedgerSchema, readCodexLedgerPublishedBand, persistCodexLedgerBand } from "./codex-price-ledger";
 import { CODEX_LEDGER_VARIANTS, readCodexLedgerSeries } from "./codex-price-ledger-read";
-import { CODEX_LEDGER_SCOPE, codexLedgerReadContext, ledgerAmountFromCompatibility, readCodexLedgerCompatibilityDimRows,
+import { CODEX_LEDGER_SCOPE, codexLedgerCompatibilityDays, codexLedgerReadContext, ledgerAmountFromCompatibility, readCodexLedgerCompatibilityDimRows,
   readPublishedCodexLedgerContext, sumCodexLedgerCompatibilityAmounts, readCodexLedgerCompatibilityTotals, readCodexLedgerOwnedSeries,
   codexLedgerApiTokenAmounts, codexLedgerReadStamp } from "./codex-ledger-adapters";
 import { processCodexLedgerBatch } from "./codex-ledger-producer";
@@ -173,6 +173,22 @@ describe("published Codex compatibility adapters", () => {
     const daily=readCodexLedgerOwnedSeries(db,{since:day,until:day},owner,context);
     expect(daily.map(row=>[row.account,row.group.calls])).toEqual([["a",2n],["b",1n]]);
   }));
+  test("one stored group and a merged group preserve exact prices and unavailable amounts", () => fixture([
+    { raw: "hyper" }, { model: "unpriced" },
+  ], (db, context) => {
+    const rows = readCodexLedgerOwnedSeries(db, range, resolver(), context);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const once = codexLedgerCompatibilityDays([row])[0]!;
+      const merged = codexLedgerCompatibilityDays([row, row, row])[0]!;
+      expect(merged.calls).toBe(3 * once.calls);
+      for (const key of [...CODEX_LEDGER_VARIANTS, "credits_actual"]) {
+        const part = once.variants[key]!;
+        expect(merged.variants[key]).toEqual(sumCodexLedgerCompatibilityAmounts([part, part, part]));
+      }
+    }
+  }));
+
   test("all eleven variants remain exact across groups and nonterminating tier multipliers", () => fixture([
     { raw: "hyper", subject: "p:one" }, { raw: "hyper", subject: "p:two" }, { raw: "hyper", subject: "p:three" },
   ], (db, context) => {
@@ -216,6 +232,16 @@ describe("published Codex compatibility adapters", () => {
     expect([...new Set(readCodexMeterModels(db, CODEX_LEDGER_SCOPE, range, owner, undefined, context).map(row => row.account))].sort()).toEqual(["", "a", "b"]);
     const source = readRegisterDays(db, CODEX_LEDGER_SCOPE, "codex", owner, range, context);
     expect(source.map(row => row.account).sort()).toEqual(days.map(row => row.account).sort());
+  }));
+
+  test("open login periods split the register at the recorded millisecond", () => fixture([
+    { ts: `${day}T12:04:59.999Z` }, { ts: `${day}T12:05:00.000Z` },
+  ], (db, context) => {
+    const change = Date.parse(`${day}T12:05:00Z`);
+    const read = (from: number, until: number) => readRegisterDays(db, CODEX_LEDGER_SCOPE, "codex", resolver(),
+      { ...range, within: { from, until } }, context).map(row => [row.first_ts, row.calls]);
+    expect(read(-Infinity, change)).toEqual([[`${day}T12:04:59.999Z`, 1]]);
+    expect(read(change, Infinity)).toEqual([[`${day}T12:05:00.000Z`, 1]]);
   }));
 
   test("inclusive counter endpoint on an ownership boundary is counted once for its new owner", () => fixture([

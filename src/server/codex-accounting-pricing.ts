@@ -2,6 +2,7 @@ import type { CodexTokenRates, CodexAccountingRule, CodexBillingBasis, CodexSpee
 export type { CodexTokenRates, CodexAccountingRule, CodexBillingBasis, CodexSpeed } from "../shared/codex-accounting";
 import shippedCard from "../../rate-cards.json";
 import type { RateCard } from "./pricing";
+import type { CodexLedgerPolicy } from "./codex-ledger-policy";
 import { codexTokenCost } from "../shared/codex-token-cost";
 import { isCodexInternalReview } from "../shared/codex-internal";
 import { contextBand, validContextThreshold } from "../shared/context-tier";
@@ -14,6 +15,7 @@ export interface CodexAccountingConfig {
   version: 1;
   notes?: string[];
   rules: CodexAccountingRule[];
+  tier_policy?: Pick<CodexLedgerPolicy, "tiers" | "mappings" | "tier_rules">;
   /**
    * False prices every request at its rule's base rates, ignoring `long_context`. The premium is
    * an API billing term; absent means true, so an older card keeps its valuations and digests.

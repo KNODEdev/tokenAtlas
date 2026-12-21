@@ -20,8 +20,8 @@ import { SELECT_ONE_SUBSCRIPTION } from "../shared/subscription-accounting";
 import type { Database } from "bun:sqlite";
 import { codexLedgerCompatibilityDays,codexLedgerReadContext,readCodexLedgerOwnedSeries,
   ledgerPresentationNumber,type CodexLedgerReadContext,type OwnedGroup } from "../db/codex-ledger-adapters";
-import { readCodexLedgerPieceSums, readCodexLedgerPublishedBands, readCodexLedgerSources } from "../db/codex-price-ledger";
-import { deriveCodexLedgerGroups, type CODEX_LEDGER_VARIANTS } from "../db/codex-price-ledger-read";
+import { readCodexLedgerPieceSums, readCodexLedgerPublishedBands, readCodexLedgerSources, withCodexRuleSnapshot } from "../db/codex-price-ledger";
+import { deriveCodexLedgerGroups, type CODEX_LEDGER_VARIANTS, type LedgerVariant } from "../db/codex-price-ledger-read";
 import { codexEventOwner } from "./codex-event-owner";
 import { normEraKey } from "./eras";
 import { decimal,multiply } from "../db/price-ledger-exact";
@@ -338,7 +338,7 @@ function computeCodexAccountingReport(
     : new Date(Date.parse(options.since) - contextMs).toISOString().slice(0, 10);
   const scanUntil = !compareQuota ? toExclusive
     : new Date(Date.parse(toExclusive) + contextMs).toISOString().slice(0, 10);
-  return sqlite.transaction(() => {
+  return withCodexRuleSnapshot(sqlite, () => {
     const columns = new Set((sqlite.query("PRAGMA table_info(events)").all() as Array<{ name: string }>).map(r => r.name));
     if (!columns.has("ts")) throw new Error("Codex raw events are unavailable; synchronize the local index first");
     if (options.project && !columns.has("project_id")) throw new Error("Codex project attribution is unavailable");
@@ -374,7 +374,11 @@ function computeCodexAccountingReport(
     const reportGroups = options.account ? ownedGroups.filter(({account})=>account?.toLowerCase()===options.account!.toLowerCase()) : ownedGroups;
     type CountedRow = Pick<CodexRegisterDay,"calls"|"tokensReported"|"speed"|"model"|"variants">;
     // Hour sums of a pricing day, read once for the report's periods and the cycles' project share.
-    const hoursOf = new Map<string,OwnedGroup[]>();
+    const boundaryVariants: readonly LedgerVariant[] = options.project
+      ? ["api_standard", "api_standard_credited", "credits_standard", "window_normalized"]
+      : ["api_standard", "api_standard_credited", "credits_standard"];
+    type BoundaryGroup = OwnedGroup<typeof boundaryVariants>;
+    const hoursOf = new Map<string, BoundaryGroup[]>();
     /**
      * Adds the counted calls (selected, not Spark, of the filtered project) to the spans they fall in. A boundary
      * that is not midnight splits its day between spans, so that day is counted one event at a time. Every other
@@ -416,26 +420,30 @@ function computeCodexAccountingReport(
         // The hours a boundary falls inside, read once for all the account's edge days: the stored sums of their calls between
         // the boundaries (spans and account periods), valued, by hour and in time order.
         const pieces:Array<[number,number]>=[],piecesOf=new Map<number,number[]>();
-        const edges=[...new Set([...stream.flatMap(entry=>[entry.start,entry.end]),...accountCuts])].sort((a,b)=>a-b);
+        const edgesByHour = new Map<number, number[]>();
+        for (const edge of new Set([...stream.flatMap(entry => [entry.start, entry.end]), ...accountCuts])) {
+          const hour = Math.floor(edge / HOUR_MS);
+          if (!cutHours.has(hour) || edge === hour * HOUR_MS) continue;
+          const edges = edgesByHour.get(hour) ?? [];
+          edges.push(edge);
+          edgesByHour.set(hour, edges);
+        }
         const reach=[...days].map(day=>Date.parse(day)),first=Math.min(...reach)-86400000,last=Math.max(...reach)+2*86400000;
         for(const hour of [...cutHours].filter(hour=>hour*HOUR_MS>=first&&hour*HOUR_MS<last).sort((a,b)=>a-b)) {
-          const start=hour*HOUR_MS,end=start+HOUR_MS,points=[start,...edges.filter(at=>at>start&&at<end),end];
+          const start=hour*HOUR_MS,end=start+HOUR_MS,points=[start,...(edgesByHour.get(hour) ?? []).sort((a,b)=>a-b),end];
           for(let index=0;index+1<points.length;index++) { piecesOf.set(hour,[...piecesOf.get(hour)??[],pieces.length]); pieces.push([points[index]!,points[index+1]!]); }
         }
         const pieceRows=readCodexLedgerPieceSums(sqlite,pieces,{sources:sources.sources});
-        const pieceGroups=deriveCodexLedgerGroups<typeof CODEX_LEDGER_VARIANTS>(sqlite,ledger.policy,pieceRows);
+        const pieceGroups=deriveCodexLedgerGroups(sqlite,ledger.policy,pieceRows,boundaryVariants);
         const byPiece=new Map<number,Array<{row:typeof pieceRows[number];group:typeof pieceGroups[number]}>>();
         pieceRows.forEach((row,index)=>byPiece.set(row.piece,[...byPiece.get(row.piece)??[],{row,group:pieceGroups[index]!}]));
-        // Hour sums of the pricing days not read yet (UTC hour of each call's instant; a call without one is in no period): one read
-        // per range of those days with holes of at most one day. A read per day repeated its readiness checks and ~27 statements;
-        // one read over a sparse span reads many days no boundary cuts (slower on dense history). Each day keeps its groups' order.
+        // One indexed selection for sparse weekly boundaries as well as dense five-hour windows.
         const missing=[...days].filter(day=>day>=since&&day<until&&!hoursOf.has(day)).sort();
-        for(let start=0,end=0;start<missing.length;start=end) {
-          while(++end<missing.length && Date.parse(missing[end]!)-Date.parse(missing[end-1]!)<=2*86400000);
-          const fresh=new Map<string,OwnedGroup[]>(missing.slice(start,end).map(day=>[day,[]]));
-          for(const owned of readCodexLedgerOwnedSeries<typeof CODEX_LEDGER_VARIANTS>(sqlite,{since:missing[start]!,until:missing[end-1]!,grain:"hour",...sources},resolver,ledger,undefined,{coarse:true}))
-            fresh.get(owned.group.stored.day)?.push(owned);
-          for(const [day,hours] of fresh) hoursOf.set(day,hours);
+        if (missing.length) {
+          for (const day of missing) hoursOf.set(day, []);
+          const range = { since: missing[0]!, until: missing.at(-1)!, grain: "hour" as const, pricingDays: missing, ...sources };
+          for (const owned of readCodexLedgerOwnedSeries(sqlite, range, resolver, ledger, boundaryVariants, { coarse: true }))
+            hoursOf.get(owned.group.stored.day)!.push(owned);
         }
         for(const day of days) {
           if(day<since||day>=until) continue;
@@ -443,7 +451,7 @@ function computeCodexAccountingReport(
           const cut=new Set<number>();
           const own=hours.filter(({group,account:owner})=>owner===account && group.selected && group.stored.model!==SPARK_MODEL
             && (!options.project || group.stored.subject==="p:"+options.project));
-          for(const row of codexLedgerCompatibilityDays(own) as Array<CodexRegisterDay&{hour:number}>) {
+          for(const row of codexLedgerCompatibilityDays(own, boundaryVariants) as Array<CodexRegisterDay&{hour:number}>) {
             if(cutHours.has(row.hour)) { cut.add(row.hour); continue; }
             const match=periodAt(row.hour*HOUR_MS);
             if(match) add(match.period,row);
@@ -452,14 +460,14 @@ function computeCodexAccountingReport(
           // by their first call, so a period lists its models as they appear.
           for(const hour of cut) for(const piece of piecesOf.get(hour)??[]) {
             const at=pieces[piece]![0];
-            const own:OwnedGroup[]=[];
+            const own:BoundaryGroup[]=[];
             for(const {row,group} of byPiece.get(piece)??[]) {
               const owner=codexEventOwner(resolver.resolve("codex",row.source,null,new Date(at).toISOString()).account,row);
               if(row.day===day&&owner===account&&group.selected&&row.model!==SPARK_MODEL
                 && (!options.project || row.subject==="p:"+options.project)) own.push({group,account:owner});
             }
             const match=periodAt(at);
-            if(match&&own.length) for(const row of codexLedgerCompatibilityDays(own).sort((a,b)=>a.first_ts<b.first_ts?-1:a.first_ts>b.first_ts?1:0))
+            if(match&&own.length) for(const row of codexLedgerCompatibilityDays(own, boundaryVariants).sort((a,b)=>a.first_ts<b.first_ts?-1:a.first_ts>b.first_ts?1:0))
               add(match.period,row);
           }
         }
@@ -592,7 +600,7 @@ function computeCodexAccountingReport(
         "5h, weekly and 30-day percentages are independent denominators. Never sum their capacities or compare their per-point values as one allowance.",
         ...(windowMinutes !== 10080 ? ["Matching uses account, plan and event timestamps. The event-level stored meter_reset identifies the weekly counter and is not an anchor for this counter."] : [])],
     };
-  }).deferred();
+  });
 }
 
 /**

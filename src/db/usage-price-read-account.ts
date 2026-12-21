@@ -163,8 +163,8 @@ export function readRegisterDays(db: Database, scope: string, provider: string, 
       if (!candidates.some(account => mine(owned(provider, account, dimension)))) continue;
     }
     if (range.within) {
-      // Stored days retain source spelling; adjacent days may contain offset timestamps.
-      const start = Date.parse(row.day), earliest = start - dayMs, latest = start + 2 * dayMs;
+      // putFact publishes UTC days. A complete day needs no per-call clipping.
+      const earliest = Date.parse(row.day), latest = earliest + dayMs;
       if (latest <= range.within.from || earliest >= range.within.until) continue;
       if (earliest < range.within.from || latest > range.within.until) {
         cut.set(coverageKey(dimension.source, row.day), { source: dimension.source, day: row.day, clipped: true });

@@ -237,9 +237,14 @@ function effectiveRatio(base: CodexAccountingRule, fast: CodexAccountingRule): R
 /** Pure legacy adapter; artifacts and missing coverage are preserved, never repaired here. */
 export function convertLegacyCodexLedgerPolicy(legacy: CodexAccountingConfig): CodexLedgerPolicy {
   if (!legacy || legacy.version !== 1 || !Array.isArray(legacy.rules)) cannotRepresent("Invalid legacy config");
-  const policy: CodexLedgerPolicy = { version: 1, base_rules: [], tiers: ["standard", "fast"],
+  const additional = legacy.tier_policy;
+  if (additional !== undefined && (!additional || ![additional.tiers, additional.mappings, additional.tier_rules].every(Array.isArray))) {
+    cannotRepresent("Invalid additional tier declarations");
+  }
+  const policy: CodexLedgerPolicy = { version: 1, base_rules: [], tiers: ["standard", "fast", ...(additional?.tiers ?? [])],
     mappings: [{ id: "raw:default", raw_value: "default", tier: "standard" },
-      { id: "raw:priority", raw_value: "priority", tier: "fast" }], tier_rules: [],
+      { id: "raw:priority", raw_value: "priority", tier: "fast" }, ...structuredClone(additional?.mappings ?? [])],
+    tier_rules: structuredClone(additional?.tier_rules ?? []),
     long_context_premium: legacy.long_context_premium ?? true, ...(legacy.notes ? { notes: [...legacy.notes] } : {}) };
   const ids = new Set<string>();
   for (const rule of legacy.rules) {

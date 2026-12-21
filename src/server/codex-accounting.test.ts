@@ -722,6 +722,7 @@ test("applied metadata preserves dated factors and an open tier's actual stored 
     const facts=db.query("SELECT * FROM codex_price_ledger_events ORDER BY id").all();
     const policy=structuredClone(codexLedgerReadContext(card).policy.policy);
     const old=policy.tier_rules.find(rule=>rule.model==="gpt-6-astra" && rule.billing_basis==="chatgpt_credits" && rule.tier==="fast")!;
+    const originalEnd = old.valid_until ?? null;
     policy.tier_rules.push({...old,id:"dated-fast-correction",valid_from:"2026-09-09",multiplier:"3.5",sources:["https://example.test/dated-tier"],confidence:"user"});
     old.valid_until="2026-09-09";
     const corrected={...card,codex_ledger_policy:policy},context=codexLedgerReadContext(corrected);
@@ -731,23 +732,42 @@ test("applied metadata preserves dated factors and an open tier's actual stored 
     expect(before.amounts.chatgpt_credits.value).toBe(97.5);
     expect(after.amounts.chatgpt_credits.value).toBe(117);
     expect(fast.map(rule=>[rule.valid_from,rule.valid_until??null,rule.multiplier]).sort()).toEqual([
-      ["2026-09-08","2026-09-09",2.5],["2026-09-09",null,3.5],
+      ["2026-09-08","2026-09-09",2.5],["2026-09-09",originalEnd,3.5],
     ]);
     expect(fast.find(rule=>rule.multiplier===3.5)!.sources).toContain("https://example.test/dated-tier");
-    policy.tiers.push("ultrafast");
-    policy.mappings.find(mapping=>mapping.raw_value==="priority")!.tier="ultrafast";
+    policy.tiers.push("test-tier");
+    policy.mappings.find(mapping=>mapping.raw_value==="priority")!.tier="test-tier";
     for(const basis of ["chatgpt_credits","api_equivalent_usd"] as const) {
       const template=policy.tier_rules.find(rule=>rule.model==="gpt-6-astra" && rule.billing_basis===basis && rule.tier==="standard")!;
-      policy.tier_rules.push({...template,id:`ultra-${basis}`,tier:"ultrafast",multiplier:"4",sources:["https://example.test/ultra"],confidence:"user"});
+      policy.tier_rules.push({...template,id:`test-tier-${basis}`,tier:"test-tier",multiplier:"4",sources:["https://example.test/ultra"],confidence:"user"});
     }
     const open={...card,codex_ledger_policy:policy},openContext=codexLedgerReadContext(open);
     db.query("UPDATE usage_ledger_state SET rules_digest=?,rules_json=? WHERE provider='codex'").run(openContext.rulesRevision!,JSON.stringify(policy));
-    const ultra=read(open),applied=ultra.applied_rules.filter(rule=>rule.speed==="ultrafast");
+    const ultra=read(open),applied=ultra.applied_rules.filter(rule=>rule.speed==="test-tier");
     expect(ultra.amounts.chatgpt_credits.value).toBe(156);
     expect(applied).toHaveLength(2);
     expect(applied.every(rule=>rule.multiplier===4 && rule.sources.includes("https://example.test/ultra"))).toBe(true);
     expect(db.query("SELECT * FROM codex_price_ledger_events ORDER BY id").all()).toEqual(facts);
   } finally {db.close();}
+});
+
+test("Codex values recorded Ultrafast calls using the price period of each event", () => {
+  const db = new Database(":memory:");
+  fixture(db);
+  try {
+    db.exec(`DELETE FROM events;
+      INSERT INTO events VALUES
+        ('/archive','promo','2027-02-28T23:59:59Z','gpt-6.2-sol','unknown',0,0,0,1000000,NULL),
+        ('/archive','list','2027-03-01T00:00:00Z','gpt-6.2-sol','unknown',0,0,0,1000000,NULL);
+      ALTER TABLE events ADD COLUMN service_tier TEXT;
+      UPDATE events SET service_tier='ultrafast';`);
+    const options = { since: "2027-02-28", until: "2027-03-01", account: "codex1" };
+    const report = buildCodexAccountingReport(db, card, options, fixtureHomes(), undefined, false);
+    expect(report.amounts.chatgpt_credits).toMatchObject({ status: "complete", value: 2250 });
+    expect(report.amounts.api_equivalent_usd).toMatchObject({ status: "complete", value: 90 });
+    expect(report.applied_rules.filter(rule => rule.speed === "ultrafast").map(rule => rule.multiplier).sort())
+      .toEqual([3, 3, 6, 6]);
+  } finally { db.close(); }
 });
 
 test("accounting windows include adjacent lexical-date instants and their corrections",()=>{

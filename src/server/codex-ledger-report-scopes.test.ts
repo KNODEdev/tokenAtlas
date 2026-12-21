@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { Database } from '../db/sqlite';
-import { createCodexLedgerSchema } from '../db/codex-price-ledger';
+import { createCodexLedgerSchema, requireCodexLedgerReady, withCodexRuleSnapshot } from '../db/codex-price-ledger';
 import { enqueueCodexLedgerRuleChanges } from '../db/codex-ledger-producer';
 import { codexLedgerReadContext } from '../db/codex-ledger-adapters';
 import { installAnalysisTracking } from '../db/analysis';
@@ -54,6 +54,27 @@ function future(db:Database,card:RateCard,basis:'api_equivalent_usd'|'chatgpt_cr
   enqueueCodexLedgerRuleChanges(db,{bands:context.policy.baseBands,policy:context.policy.policy,rulesRevision:context.rulesRevision!});
   return next;
 }
+test('rule differences are shared only within one read and each range is checked',()=>fixture((db,card)=> {
+  future(db,card);
+  const query=db.query.bind(db);
+  let bandReads=0;
+  db.query=((sql:string)=>{
+    if(sql.startsWith("SELECT rates FROM usage_ledger_keys")) bandReads++;
+    return query(sql);
+  }) as typeof db.query;
+  expect(()=>withCodexRuleSnapshot(db,()=>{
+    requireCodexLedgerReady(db,A);
+    withCodexRuleSnapshot(db,()=>requireCodexLedgerReady(db,A));
+    requireCodexLedgerReady(db,B);
+  })).toThrow("pending price dependencies");
+  expect(bandReads).toBe(1);
+  withCodexRuleSnapshot(db,()=>requireCodexLedgerReady(db,A));
+  expect(bandReads).toBe(2);
+  db.exec("DELETE FROM usage_ledger_dirty WHERE provider='codex' AND kind='rules'");
+  withCodexRuleSnapshot(db,()=>requireCodexLedgerReady(db,B));
+  expect(bandReads).toBe(2);
+}));
+
 test('global UTC usage keeps A readable before pending B and requires both price bases',()=>fixture((db,card)=> {
   const read=(rateCards:RateCard,range=A)=>buildGlobalUsage({sqlite:db,rateCards,homeToSubId:new Map()},{...range,vendors:['codex']});
   const original=read(card),next=future(db,card,'chatgpt_credits');

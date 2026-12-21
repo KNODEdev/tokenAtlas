@@ -418,6 +418,22 @@ export function codexLedgerScopeIntersects(db: Database, scope: CodexLedgerDepen
       : "codex_price_ledger_dims d INDEXED BY codex_price_ledger_dims_model JOIN codex_price_ledger_events e INDEXED BY codex_price_ledger_events_dim ON e.dim_id=d.id";
   return !!db.query(`SELECT 1 FROM ${from} WHERE ${terms.join(" AND ")} LIMIT 1`).get(...params);
 }
+interface RuleSnapshot {
+  differences?: ReturnType<typeof codexLedgerBaseChanges>;
+  queued?: ReturnType<typeof codexLedgerQueuedRuleScopes>;
+}
+const ruleSnapshots = new WeakMap<Database, RuleSnapshot>();
+
+/** Synchronous, read-only report. Every range still checks its own intersections. */
+export function withCodexRuleSnapshot<T>(db: Database, read: () => T): T {
+  if (ruleSnapshots.has(db)) return read();
+  return db.transaction(() => {
+    ruleSnapshots.set(db, {});
+    try { return read(); }
+    finally { ruleSnapshots.delete(db); }
+  }).deferred();
+}
+
 /**
  * Price-rule work of a published ledger that reaches the range: a price change re-values its own
  * scope, and that scope answers "preparing" until it is done. New or corrected facts are not here:
@@ -426,7 +442,9 @@ export function codexLedgerScopeIntersects(db: Database, scope: CodexLedgerDepen
 export function codexLedgerHasPendingWork(db: Database, range?: LedgerRange): boolean {
   // A fill from empty has no proved bounds until it ends.
   if (readCodexLedgerState(db)?.phase === "backfill") return true;
-  const work: CodexLedgerDependencyScope[] = codexLedgerQueuedRuleScopes(db);
+  const snapshot = ruleSnapshots.get(db);
+  const work = snapshot?.queued ?? codexLedgerQueuedRuleScopes(db);
+  if (snapshot) snapshot.queued = work;
   if (!range) return work.length > 0;
   if (work.some(scope => !scope.model || !isAccountingDay(scope.fromDay)
     || scope.untilDay !== null && (!isAccountingDay(scope.untilDay) || scope.untilDay <= scope.fromDay)
@@ -447,14 +465,19 @@ export function requireCodexLedgerReady(db: Database, range?: LedgerRange): void
   if (range && codexLedgerWorkPending(db, ["rules"])) {
     const published = readCodexLedgerState(db)!.rules_json;
     if (!published) throw new CodexLedgerNotReady("Codex price ledger has no published policy proof");
-    if (codexLedgerBaseChanges(compileCodexLedgerPolicy(JSON.parse(published)).baseBands, codexLedgerQueuedBands(db))
-      .some(scope => codexLedgerScopeIntersects(db, scope, range))) throw new CodexLedgerNotReady("Codex price ledger has unpublished policy dependencies");
+    const snapshot = ruleSnapshots.get(db);
+    const differences = snapshot?.differences ??
+      codexLedgerBaseChanges(compileCodexLedgerPolicy(JSON.parse(published)).baseBands, codexLedgerQueuedBands(db));
+    if (snapshot) snapshot.differences = differences;
+    if (differences.some(scope => codexLedgerScopeIntersects(db, scope, range))) throw new CodexLedgerNotReady("Codex price ledger has unpublished policy dependencies");
   }
 }
 
 export interface LedgerRange {
   since?: string; until?: string; fromMs?: number; toMs?: number; startInclusive?: boolean; endInclusive?: boolean;
   instantValidity?: "invalid" | "valid"; grain?: "day" | "hour";
+  /** Sparse pricing days within the range, e.g. days cut by weekly resets. */
+  pricingDays?: readonly string[];
   /** Events of these physical files only (event-level read; a legacy reader's file admission). */
   copyPaths?: readonly string[];
   /** Calls of dimensions with these stored sources only (a reader that needs one account's sources). */
@@ -495,13 +518,20 @@ function predicate(range: LedgerRange, alias: string) {
   }
   if (range.since !== undefined) { if (!isAccountingDay(range.since)) throw new Error("Invalid lexical day range"); terms.push(`${alias}.day>=?`); params.push(range.since); }
   if (range.until !== undefined) { if (!isAccountingDay(range.until)) throw new Error("Invalid lexical day range"); terms.push(`${alias}.day<=?`); params.push(range.until); }
+  if (range.pricingDays !== undefined) {
+    if (range.pricingDays.some(day => !isAccountingDay(day))) throw new Error("Invalid lexical day selection");
+    terms.push(`${alias}.day IN (SELECT value FROM json_each(?))`);
+    params.push(JSON.stringify(range.pricingDays));
+  }
   if (range.copyPaths !== undefined) {
     // Only the events of these physical files; never available from the copy-free sums.
     terms.push(range.copyPaths.length ? `${alias}.copy_id IN (SELECT id FROM codex_price_ledger_copies WHERE path IN (${range.copyPaths.map(() => "?").join(",")}))` : "0");
     params.push(...range.copyPaths);
   }
   if (range.sources !== undefined) {
-    terms.push(range.sources.length ? `${alias}.dim_id IN (SELECT id FROM codex_price_ledger_dims WHERE source IN (${range.sources.map(() => "?").join(",")}))` : "0");
+    // With two IN lists SQLite otherwise seeks every day × dimension. Seek days and filter integer IDs.
+    const dim = range.pricingDays && alias === "a" ? "+a.dim_id" : `${alias}.dim_id`;
+    terms.push(range.sources.length ? `${dim} IN (SELECT id FROM codex_price_ledger_dims WHERE source IN (${range.sources.map(() => "?").join(",")}))` : "0");
     params.push(...range.sources);
   }
   for (const [key, comparison] of [["fromMs", range.startInclusive === false ? ">" : ">="], ["toMs", range.endInclusive ? "<=" : "<"]] as const) {

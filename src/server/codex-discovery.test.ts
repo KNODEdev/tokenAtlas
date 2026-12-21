@@ -47,9 +47,13 @@ test("a detected account can be selected before its historical sessions are assi
   try {
     ctx.codexDiscovery = resolveCodexDiscovery([profile], [], [], MACHINE);
     const id = ctx.codexDiscovery.accounts[0]!.id;
-    const response = await createFetchHandler(ctx)(new Request(`http://127.0.0.1/api/usage-series?account=${id}`));
+    const handler = createFetchHandler(ctx);
+    const response = await handler(new Request(`http://127.0.0.1/api/usage-series?account=${id}`));
     expect(response.status).toBe(200);
     expect((await response.json() as {cycles:unknown[]}).cycles).toEqual([]);
+    const current = await handler(new Request(`http://127.0.0.1/api/subscriptions/${id}/current`));
+    expect(current.status).toBe(200);
+    expect((await current.json()).data).toMatchObject({ id, vendor: "codex", limits: [], identity_basis: "unknown" });
     expect(ctx.accounts).toEqual(splitProbeReaderFixtureConfig(declarations));
   } finally { ctx.sqlite.close(); }
 });

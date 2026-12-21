@@ -3,7 +3,7 @@ import { codexLedgerFactsPending } from "./read-freshness";
 import { analysisHash } from "./analysis";
 import { codexStampDays, type CodexStampDay } from "./codex-stamp-days";
 import { CodexLedgerNotReady, codexLedgerBandRevision, requireCodexLedgerReady, codexLedgerHasPendingWork, codexLedgerQuotedDayRange,
-  codexLedgerScopeIntersects, metadataColumns, withPlaceProjects, readCodexLedgerPublishedBand, readCodexLedgerCohorts, type LedgerCohortRow, type LedgerCohortSpec, type LedgerRange,
+  codexLedgerScopeIntersects, metadataColumns, withPlaceProjects, readCodexLedgerPublishedBand, type PublishedCodexLedgerBand, readCodexLedgerCohorts, type LedgerCohortRow, type LedgerCohortSpec, type LedgerRange,
   readCodexLedgerPieceSums, type LedgerStoredGroup } from "./codex-price-ledger";
 import { codexLedgerBaseChanges, codexLedgerReferenceFingerprint } from "./codex-ledger-dependencies";
 import { CODEX_LEDGER_VARIANTS, deriveCodexLedgerGroups, deriveCodexLedgerGroup, emptyLedgerAmount, LedgerAmountSum,
@@ -197,16 +197,20 @@ export function ledgerPresentationNumber(value: Rational): number {
   if (!Number.isFinite(result)) throw new Error("Ledger amount exceeds the presentation number domain");
   return result;
 }
-const presentationText = (value: Rational): string => serializeRational(value).decimal ?? String(ledgerPresentationNumber(value));
 export function ledgerAmountToCompatibility(value: LedgerAmount): UsagePriceAmount {
-  return { subtotal: presentationText(value.subtotal), pricedSubtotal: presentationText(value.pricedSubtotal),
-    value: value.value === null ? null : presentationText(value.value),
+  const subtotal = serializeRational(value.subtotal);
+  // Complete coverage normally gives all three fields the same exact fraction.
+  const serialize = (part: Rational) => part.n === value.subtotal.n && part.d === value.subtotal.d
+    ? { ...subtotal } : serializeRational(part);
+  const priced = serialize(value.pricedSubtotal), total = value.value === null ? null : serialize(value.value);
+  return { subtotal: subtotal.decimal ?? String(ledgerPresentationNumber(value.subtotal)),
+    pricedSubtotal: priced.decimal ?? String(ledgerPresentationNumber(value.pricedSubtotal)),
+    value: total === null ? null : total.decimal ?? String(ledgerPresentationNumber(value.value!)),
     pricedEvents: String(value.pricedEvents), unpricedEvents: String(value.unpricedEvents),
     pricedTokens: String(value.pricedTokens), unpricedTokens: String(value.unpricedTokens),
     reasons: Object.fromEntries(Object.entries(value.reasons).map(([reason, counter]) => [reason,
       { events: String(counter.events), tokens: String(counter.tokens) }])),
-    exact: { subtotal: serializeRational(value.subtotal), pricedSubtotal: serializeRational(value.pricedSubtotal),
-      value: value.value === null ? null : serializeRational(value.value) } };
+    exact: { subtotal, pricedSubtotal: priced, value: total } };
 }
 export function ledgerAmountFromCompatibility(value: UsagePriceAmount): LedgerAmount {
   const read = (field: "subtotal" | "pricedSubtotal"): Rational => value.exact
@@ -250,7 +254,7 @@ function periodStored(db:Database,current:CodexLedgerReadContext,range:LedgerRan
   const day=(instant:number)=>new Date(instant).toISOString().slice(0,10);
   const last=to-width,parts:LedgerStoredGroup[]=[];
   const append=(part:LedgerRange)=>parts.push(...readCodexLedgerStoredSnapshot(db,{...part,grain:range.grain,
-    dependencyBases:range.dependencyBases,dependencyModels:range.dependencyModels,copyPaths:range.copyPaths,sources:range.sources,models:range.models}));
+    dependencyBases:range.dependencyBases,dependencyModels:range.dependencyModels,copyPaths:range.copyPaths,sources:range.sources,models:range.models,pricingDays:range.pricingDays}));
   if(last===from) append({since:day(from-width),until:day(to),fromMs:from,toMs:to});
   else {
     append({since:day(from-width),until:day(from),fromMs:from,toMs:to});
@@ -265,11 +269,17 @@ function periodSeries<Requested extends readonly LedgerVariant[] = typeof CODEX_
 }
 /** A linear projection of homogeneous stored base sums into their token buckets, with an invariant check. */
 export function codexLedgerApiTokenAmounts(db: Database, group: Pick<LedgerReadGroup,"stored"|"tokens"> &
-  { variants: Pick<LedgerReadGroup["variants"],"api_standard"> }, _context: CodexLedgerReadContext):
+  { variants: Pick<LedgerReadGroup["variants"],"api_standard"> }, _context: CodexLedgerReadContext,
+  bands?: Map<number, PublishedCodexLedgerBand>):
   { in_uncached: Rational; cache_read: Rational; cache_write: Rational; out: Rational } | null {
   if (group.variants.api_standard.value === null) return null;
-  const compiled = readCodexLedgerPublishedBand(db, group.stored.api_band);
-  if (!compiled) throw new Error("Published token breakdown has no matching exact coefficient band");
+  const id = group.stored.api_band;
+  let compiled = bands?.get(id);
+  if (!compiled) {
+    compiled = readCodexLedgerPublishedBand(db, id) ?? undefined;
+    if (!compiled) throw new Error("Published token breakdown has no matching exact coefficient band");
+    bands?.set(id, compiled);
+  }
   const part = (bucket: "in_uncached" | "in_cache_read" | "in_cache_write" | "out_total", count: bigint): Rational => {
     const coefficient = compiled.coefficients.buckets[bucket];
     if (!coefficient) { if (count) throw new Error("Priced base has no token-bucket coefficient"); return rational(0n); }
@@ -295,24 +305,28 @@ const SUMMED_FIELDS = ["calls", "reported", "uncached", "cached", "writes", "out
  */
 function coarseGroups(db: Database, owned: ReadonlyArray<{ row: LedgerStoredGroup; account: string | null }>): Array<{ row: LedgerStoredGroup; account: string | null }> {
   const members = contextReadScope(db)?.members;
-  const merged = new Map<string, { row: LedgerStoredGroup; account: string | null; sums: Array<bigint | null>; members?: LedgerStoredGroup[] }>();
+  const merged = new Map<string, { row: LedgerStoredGroup; account: string | null; sums?: Array<bigint | null>; members?: LedgerStoredGroup[] }>();
   for (const { row, account } of owned) {
     const key = JSON.stringify([account, row.hour ?? null, ...COARSE_FIELDS.map(field => row[field])]);
     const current = merged.get(key);
-    const values = SUMMED_FIELDS.map(field => row[field] === null ? null : BigInt(row[field]!));
     if (!current) {
-      merged.set(key, { account, sums: values, ...(members ? { members: [row] } : {}), row: { ...row, dim_id: -1, plan_type: null, meter_reset: null, repo: null, project_id: null,
+      merged.set(key, { account, ...(members ? { members: [row] } : {}), row: { ...row, dim_id: -1, plan_type: null, meter_reset: null, repo: null, project_id: null,
         project: null, cwd: null } });
       continue;
     }
-    current.sums = current.sums.map((sum, index) => sum === null || values[index] === null ? null : sum + values[index]!);
+    // A single stored group already has exact integer text. Convert only on the first collision.
+    const sums = current.sums ??= SUMMED_FIELDS.map(field => current.row[field] === null ? null : BigInt(current.row[field]!));
+    SUMMED_FIELDS.forEach((field, i) => {
+      const term = row[field];
+      sums[i] = sums[i] === null || term === null ? null : sums[i]! + BigInt(term);
+    });
     current.members?.push(row);
     if (row.first_ts < current.row.first_ts) current.row.first_ts = row.first_ts;
     if (row.last_ts > current.row.last_ts) current.row.last_ts = row.last_ts;
   }
   return [...merged.values()].map(({ row, account, sums, members: children }) => {
     if (children) members!.set(row, children);
-    SUMMED_FIELDS.forEach((field, index) => { (row as unknown as Record<string, string | null>)[field] = sums[index] === null ? null : String(sums[index]); });
+    if (sums) SUMMED_FIELDS.forEach((field, index) => { (row as unknown as Record<string, string | null>)[field] = sums[index] === null ? null : String(sums[index]); });
     return { row, account };
   });
 }
@@ -499,8 +513,10 @@ export function readCodexLedgerOwnedDaySums(db: Database, range: Pick<LedgerRang
     return out.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.dim - b.dim || a.seq - b.seq);
   });
 }
+type VariantTotal = LedgerAmount | LedgerAmountSum;
+const variantTotal = (value: VariantTotal) => value instanceof LedgerAmountSum ? value.total() : value;
 type Sum = { calls: bigint; reported: bigint; tokens: Record<string, bigint>; quality: Record<string, bigint>;
-  variants: Record<string, LedgerAmountSum>; first: string; last: string; window: { input: bigint; cached: bigint; output: bigint } };
+  variants: Record<string, VariantTotal>; first: string; last: string; window: { input: bigint; cached: bigint; output: bigint } };
 function emptySum(): Sum { return { calls: 0n, reported: 0n, tokens: {}, quality: {}, variants: {}, first: "", last: "",
   window: { input: 0n, cached: 0n, output: 0n } }; }
 function accumulate(sum: Sum, group: LedgerReadGroup<readonly LedgerVariant[]>, unattributed = false, requestedVariants?: readonly LedgerVariant[]): void {
@@ -514,7 +530,15 @@ function accumulate(sum: Sum, group: LedgerReadGroup<readonly LedgerVariant[]>, 
   const amounts = requestedVariants ? requestedVariants.map(key => [key, group.variants[key]] as const) : Object.entries(variants(group));
   for (const [key, value] of amounts) {
     if (!value) throw new Error(`Requested ledger variant was not derived: ${key}`);
-    (sum.variants[key] ??= new LedgerAmountSum()).add(value);
+    const prior = sum.variants[key];
+    if (!prior) sum.variants[key] = value;
+    else if (prior instanceof LedgerAmountSum) prior.add(value);
+    else {
+      const total = new LedgerAmountSum();
+      total.add(prior);
+      total.add(value);
+      sum.variants[key] = total;
+    }
   }
   for (const key of ["input", "cached", "output"] as const) sum.window[key] += group.windowTokens[key];
 }
@@ -526,14 +550,14 @@ function lazyCompatibleVariants(sum: Sum): Record<string, UsagePriceAmount> {
   const out: Record<string, UsagePriceAmount> = {};
   for (const [key, value] of Object.entries(sum.variants)) Object.defineProperty(out, key, { enumerable: true, configurable: true,
     get() {
-      const converted = ledgerAmountToCompatibility(value.total());
+      const converted = ledgerAmountToCompatibility(variantTotal(value));
       Object.defineProperty(out, key, { value: converted, enumerable: true, writable: true, configurable: true });
       return converted;
     } });
   return out;
 }
 const compatibleVariants = (sum: Sum): Record<string, UsagePriceAmount> => Object.fromEntries(Object.entries(sum.variants)
-  .map(([key, value]) => [key, ledgerAmountToCompatibility(value.total())]));
+  .map(([key, value]) => [key, ledgerAmountToCompatibility(variantTotal(value))]));
 const textMap = (values: Record<string, bigint>, keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, String(values[key] ?? 0n)]));
 export function readCodexLedgerCompatibilityDays(db: Database, range: UsagePriceRange,
   resolver: AccountResolver, context?: CodexLedgerReadContext): CodexRegisterDay[] {
@@ -625,7 +649,12 @@ export function readCodexLedgerCompatibilityDimRows(db: Database, context: Codex
 export function readCodexLedgerRegisterRows(db: Database, resolver: AccountResolver,
   range: UsagePriceRange & { within?: { from: number; until: number }; account?: string },
   context?: CodexLedgerReadContext): RegisterDayRow[] {
-  const requested = { ...periodRange(range), ...(range.within ? { fromMs: range.within.from, toMs: range.within.until } : {}) };
+  // Open account periods keep the register's day bound on the unbounded side.
+  const requested = periodRange(range);
+  if (range.within) {
+    if (range.within.from !== -Infinity) requested.fromMs = range.within.from;
+    if (range.within.until !== Infinity) requested.toMs = range.within.until;
+  }
   const current = contextOf(db, context, requested);
   const sums = new Map<string, { row: OwnedGroup; sum: Sum; dim: string; copy: string | null }>();
   for (const row of readCodexLedgerOwnedSeries(db, requested, resolver, current)) {

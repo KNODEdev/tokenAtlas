@@ -86,7 +86,7 @@ interface SnapshotOwner { observed: boolean; pending?: StoredSnapshot }
 const storedSnapshots = new WeakMap<Database, StoredSnapshot>();
 const snapshotOwners = new WeakMap<Database, SnapshotOwner>();
 export function codexLedgerWholeDaySnapshotEligible(range: LedgerRange): boolean {
-  return range.since === undefined && range.until === undefined && range.fromMs === undefined && range.toMs === undefined
+  return range.pricingDays === undefined && range.since === undefined && range.until === undefined && range.fromMs === undefined && range.toMs === undefined
     && range.instantValidity === undefined && (range.grain ?? "day") === "day" && range.dependencyModels === undefined && range.copyPaths === undefined && range.sources === undefined && range.models === undefined;
 }
 function ownChanges(db: Database): string {
@@ -147,6 +147,14 @@ export function deriveCodexLedgerGroup<Requested extends readonly LedgerVariant[
     return { ...groupFacts(row, tier, calls, reported), variants: projectedVariants<Requested>({ api_standard: counter(api, calls, reported) }, requestedVariants) };
   }
   const cs = amount(row, "credit", denominators);
+  const credited = () => counter(cs.amount !== null && api.amount !== null ? api : absent(cs.amount === null ? cs.reason! : api.reason!), calls, reported);
+  // Traffic periods need only the two Standard bases and their common priced population.
+  if (requestedVariants?.includes("api_standard_credited") && requestedVariants.every(key =>
+    key === "api_standard" || key === "api_standard_credited" || key === "credits_standard")) {
+    return { ...groupFacts(row, tier, calls, reported), variants: projectedVariants<Requested>({
+      api_standard: counter(api, calls, reported), api_standard_credited: credited(), credits_standard: counter(cs, calls, reported),
+    }, requestedVariants) };
+  }
   const actualCreditMultiplier = tier === "standard" ? one : tier ? policy.multiplier(row.model, "chatgpt_credits", tier, row.day) : null;
   const actual = tier ? tierPrice(cs, actualCreditMultiplier, "credit", row.model) : null;
   // Zero/zero credit burden is one, irrespective of the configured tier multiplier.
@@ -165,7 +173,7 @@ export function deriveCodexLedgerGroup<Requested extends readonly LedgerVariant[
   const apiActual = apiTier ? tierPrice(api, actualApiMultiplier, "api", row.model) : null;
   const variants = {} as Record<LedgerVariant, LedgerAmount>;
   variants.api_standard = counter(api, calls, reported);
-  variants.api_standard_credited = counter(cs.amount !== null && api.amount !== null ? api : absent(cs.amount === null ? cs.reason! : api.reason!), calls, reported);
+  variants.api_standard_credited = credited();
   variants.api_actual = counter(apiActual, calls, reported);
   variants.credits_standard = counter(cs, calls, reported);
   variants.credits_fast = counter(cf, calls, reported);

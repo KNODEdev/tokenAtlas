@@ -114,7 +114,7 @@ export function apiCodexTokenReader(ctx: Context, range?: LedgerRange) {
   const context = apiCodexLedgerContext(ctx, { ...range, dependencyBases: range?.dependencyBases ?? ["api_equivalent_usd"] });
   const bands = readCodexLedgerPublishedBands(ctx.sqlite);
   return (group: LedgerReadGroup<readonly ["api_standard"]>) => {
-    const parts = codexLedgerApiTokenAmounts(ctx.sqlite, group, context);
+    const parts = codexLedgerApiTokenAmounts(ctx.sqlite, group, context, bands);
     if (!parts) return null;
     const coefficients = bands.get(group.stored.api_band)?.coefficients;
     if (!coefficients?.buckets.in_uncached) throw new Error("Published input-price projection has no coefficient");

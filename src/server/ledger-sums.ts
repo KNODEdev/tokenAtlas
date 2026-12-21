@@ -14,7 +14,7 @@ import { ledgerProviderOf, subscriptionAccountingAdapter, subscriptionAccounting
 import type { RateCard } from "./pricing";
 import type { AccountReadPlan, AccountResolver } from "./account-resolver";
 import { normEraKey } from "./eras";
-import { currentProjectRules, placeProject, placeSubject, usagePlaceSql } from "../projects/rules-now";
+import { currentProjectRules, placeProject, placeSubject, usagePlaceSql, type StoredPlace } from "../projects/rules-now";
 import { PROJECT_TABLE_OF } from "../projects/resolve";
 
 /**
@@ -155,9 +155,18 @@ export interface LedgerTotal { vendor: SumVendor; key: string | null; calls: num
  * `readLedgerSums` on the day grain summed by vendor and the place dimension `by` (`sumTokens` gross for the tokens),
  * added up in SQL instead of returning every day and place of the history.
  */
-export function readLedgerTotals(db: Database, vendors: readonly SumVendor[], by: "project_id" | "home"): LedgerTotal[] {
+export function readLedgerTotals(db: Database, vendors: readonly SumVendor[], by: "project_id" | "home",
+  onUnassigned?: (vendor: SumVendor, place: StoredPlace) => void): LedgerTotal[] {
   type Row = { key: unknown; calls: number; tokens: number; first_ts: string; last_ts: string };
   const merged = new Map<string, LedgerTotal>();
+  const projectKey = (vendor: SumVendor, provider: string) => {
+    const rules = currentProjectRules(db);
+    return (place: StoredPlace, day: string) => {
+      const key = placeProject(rules, provider, place, day);
+      if (!key) onUnassigned?.(vendor, place);
+      return key;
+    };
+  };
   const add = (vendor: SumVendor, rows: Row[]) => {
     for (const row of rows) {
       const key = text(row.key), id = JSON.stringify([vendor, key]), total = merged.get(id);
@@ -178,11 +187,11 @@ export function readLedgerTotals(db: Database, vendors: readonly SumVendor[], by
         WHERE a.grain='day' AND a.copy_state='canonical' GROUP BY 1`).all() as Row[]);
       else {
         // Per dimension and pricing day, the project from the rules.
-        const places = readCodexPlaces(db), rules = currentProjectRules(db);
+        const places = readCodexPlaces(db), keyOf = projectKey(vendor, "codex");
         add(vendor, (db.query(`SELECT a.dim_id, a.day, SUM(a.calls) calls, SUM(a.uncached + a.cached + a.writes + a.output) tokens,
             MIN(a.first_ts) first_ts, MAX(a.last_ts) last_ts
           FROM codex_price_ledger_aggregates a WHERE a.grain='day' AND a.copy_state='canonical' GROUP BY a.dim_id, a.day`).all() as
-          Array<Row & { dim_id: number; day: string }>).map(row => ({ ...row, key: placeProject(rules, "codex", places.get(row.dim_id)!, row.day) })));
+          Array<Row & { dim_id: number; day: string }>).map(row => ({ ...row, key: keyOf(places.get(row.dim_id)!, row.day) })));
       }
       continue;
     }
@@ -193,12 +202,12 @@ export function readLedgerTotals(db: Database, vendors: readonly SumVendor[], by
         MIN(h.first_ts) first_ts, MAX(h.last_ts) last_ts
       FROM usage_ledger_hours h JOIN usage_ledger_dims m ON m.id=h.dim_id WHERE h.provider=? GROUP BY 1`).all(provider) as Row[]);
     else {
-      const projects = usageDimProjects(db, provider);
+      const places = readUsageLedgerPlaces(db, provider), keyOf = projectKey(vendor, provider);
       add(vendor, (db.query(`SELECT h.dim_id, h.day, SUM(h.calls) calls,
           SUM(h.t_uncached + h.t_cache_read + h.t_write_5m + h.t_write_1h + h.t_write_unknown + h.t_out) tokens,
           MIN(h.first_ts) first_ts, MAX(h.last_ts) last_ts
         FROM usage_ledger_hours h WHERE h.provider=? GROUP BY h.dim_id, h.day`).all(provider) as Array<Row & { dim_id: number; day: string }>)
-        .map(row => ({ ...row, key: projects(row.dim_id, row.day).project_id })));
+        .map(row => ({ ...row, key: keyOf(places.get(String(row.dim_id))!, row.day) })));
     }
   }
   return [...merged.values()];
@@ -822,7 +831,9 @@ export function readCodexOwnedDays(db: Database, resolver: AccountResolver, cuto
     if (!intervals) return;
     if (!spans) throw new ActivityPending("Codex active intervals await background preparation", "codex");
     const key = codexActivityKey(day, dim, owner);
-    intervals.set(key, [...(intervals.get(key) ?? []), ...spans]);
+    const collected = intervals.get(key);
+    if (!collected) intervals.set(key, [...spans]);
+    else for (const span of spans) collected.push(span);
   };
   const ranges = resolver.accounts("codex").flatMap(account => resolver.plan("codex", account).ranges);
   const ownerAt = (source: string | null, billing: string | null, ms: number) =>

@@ -71,6 +71,11 @@ test("two stored bases reproduce all eleven independent variants, qualities and 
   fixture(inputs, (db, built) => {
     expect(built.events).toBe(inputs.length);
     const groups = readCodexLedgerSeries(db, policy, {});
+    const traffic = ["api_standard", "api_standard_credited", "credits_standard"] as const;
+    expect(readCodexLedgerSeries(db, policy, { requestedVariants: traffic })).toEqual(groups.map(group => ({
+      ...group, variants: { api_standard: group.variants.api_standard, api_standard_credited: group.variants.api_standard_credited,
+        credits_standard: group.variants.credits_standard },
+    })));
     const requested = ["api_standard", "normalized_usd"] as const;
     const projected = readCodexLedgerSeries(db, policy, { requestedVariants: requested });
     expect(projected).toEqual(groups.map(group => ({ ...group, variants: {
@@ -89,6 +94,18 @@ test("two stored bases reproduce all eleven independent variants, qualities and 
     expect(fields.some(field => field.includes("fast_whole") || field === "account")).toBe(false);
   });
 });
+
+test("sparse reset days read exactly their stored hours and respect the enclosing range", () => fixture([
+  event({ ts: "2026-04-02T00:00:00Z" }), event({ ts: "2026-04-05T05:23:00Z" }), event({ ts: "2026-04-09T05:17:00Z" }),
+], db => {
+  const grain = "hour" as const, days = ["2026-04-02", "2026-04-09"];
+  const expected = readCodexLedgerGroups(db, { grain }).filter(row => days.includes(row.day));
+  expect(expected).toHaveLength(2);
+  expect(readCodexLedgerGroups(db, { grain, pricingDays: days })).toEqual(expected);
+  expect(readCodexLedgerGroups(db, { grain, pricingDays: days, since: "2026-04-04" })).toEqual(expected.slice(1));
+  expect(readCodexLedgerGroups(db, { grain, pricingDays: [] })).toEqual([]);
+  expect(() => readCodexLedgerGroups(db, { grain, pricingDays: ["2026-02-31"] })).toThrow("Invalid lexical");
+}));
 
 test("exact instant endpoint policies and partial ranges use stored bases", () => fixture([
   event({ ts: "2026-04-02T00:00:00Z" }), event({ ts: "2026-04-02T01:00:00Z" }), event({ ts: "2026-04-02T02:00:00Z" }),

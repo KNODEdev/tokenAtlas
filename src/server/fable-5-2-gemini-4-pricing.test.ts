@@ -39,6 +39,8 @@ test("Gemini 4 Hydrogen uses its paid tier and Argon and Carbon change rates on 
   for (const day of ["2026-11-12", "2026-12-01"]) {
     expect(priceSubscriptionEvent(card, gemini, call("gemini-4-hydrogen", day + "T12:00:00Z")).amount)
       .toBeCloseTo((1.5 + 0.075 + 7.5) / 1000, 12);
+    expect(priceSubscriptionEvent(card, gemini, call("gemini-4-hydrogen-tiered-high", day + "T12:00:00Z")).amount)
+      .toBeCloseTo((1.5 + 0.075 + 7.5) / 1000, 12);
     expect(priceSubscriptionEvent(card, gemini, call("gemini-4-neon", day + "T12:00:00Z")).amount)
       .toBeCloseTo((3 + 0.15 + 15) / 1000, 12);
   }

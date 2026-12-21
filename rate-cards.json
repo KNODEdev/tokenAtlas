@@ -31,11 +31,202 @@
       "First observed: GPT-6.1 Terra 2026-10-26; GPT-6.1 Sol 2026-09-30; GPT-6 Sol/Luna 2026-09-23; GPT-6 Astra 2026-09-04; GPT-5.6 Sol/Terra/Luna 2026-07-09; GPT-5.5 2026-04-24; GPT-5.4 2026-03-07. verified_at is the verification date, not the effective start.",
       "GPT-6 Sol and Luna rules start at their 2026-09-22 launch; OpenAI announced these launch prices as permanent, so no earlier vector is reconstructed. GPT-6.1 Sol rules start at its 2026-09-29 launch (API changelog). GPT-6.1 Terra rules start at its 2026-10-26 launch (API changelog), confirmed by the owner on 2026-10-27.",
       "All GPT-6 and GPT-5.6 models have separate Standard/Fast API rules and per-request long-context rates. Other unsupported API model/basis pairs remain unpriced.",
-      "GPT-6.2 Astra and Sol rules start at their 2026-11-17 launch. Ultrafast has distinct rates and is outside this Standard/Fast card.",
+      "GPT-6.2 Astra and Sol rules start at their 2026-11-17 launch. Ultrafast has separate dated credit and API rates.",
       "GPT-6.3 Astra rules start at its 2026-12-11 launch (ChatGPT, Codex and API). Fast is 2x for credits and API; the model has no Ultrafast mode, so Ultrafast events stay unpriced.",
+      "Fast credit factors for GPT-6 Astra/Sol/Luna and GPT-6.1 Sol/Terra change to the observed 2x on 2026-11-30. This is the local adoption date; the provider does not give an effective date. Included usage draws down at 2.5x.",
+      "Ultrafast included usage draws down at 6x for GPT-6.2 Astra/Sol and at 8x for GPT-6 Astra and GPT-6.1 Sol. The credit and API promotion for GPT-6.2 ends on 2027-03-01 Pacific time, represented at UTC-day resolution.",
       "2026-09-11 audit: historical reference vectors split on 2026-07-30 (Terra/Luna API and credits) and 2026-08-21 (Sol API). Earlier vectors are reconstructed from documented reductions; historical mode/long-context premiums and Sol cache pricing remain reference assumptions (confidence=user). Day boundaries use UTC because official notices do not give an exact change time.",
       "Sol credit pricing: current 100/10/500 is confirmed, but its historical change date and prior vector are not established here. The existing retrospective credit reference is retained, not certified as historically billed. The Sol promotion has no confirmed end date; at least November 21 is not an end boundary."
     ],
+    "tier_policy": {
+      "tiers": [
+        "ultrafast"
+      ],
+      "mappings": [
+        {
+          "id": "raw:ultrafast",
+          "raw_value": "ultrafast",
+          "tier": "ultrafast",
+          "valid_from": "2026-09-29"
+        }
+      ],
+      "tier_rules": [
+        {
+          "id": "gpt-6.2-astra-credits-ultrafast-20261117",
+          "model": "gpt-6.2-astra",
+          "billing_basis": "chatgpt_credits",
+          "tier": "ultrafast",
+          "valid_from": "2026-11-17",
+          "valid_until": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://learn.chatgpt.com/docs/pricing#speed-multipliers",
+            "https://openai.com/index/introducing-gpt-6-2-astra-sol/"
+          ],
+          "confidence": "official",
+          "multiplier": "3"
+        },
+        {
+          "id": "gpt-6.2-astra-api-ultrafast-20261117",
+          "model": "gpt-6.2-astra",
+          "billing_basis": "api_equivalent_usd",
+          "tier": "ultrafast",
+          "valid_from": "2026-11-17",
+          "valid_until": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://developers.openai.com/api/docs/pricing",
+            "https://openai.com/index/introducing-gpt-6-2-astra-sol/"
+          ],
+          "confidence": "official",
+          "multiplier": "3"
+        },
+        {
+          "id": "gpt-6.2-astra-credits-ultrafast-20270301",
+          "model": "gpt-6.2-astra",
+          "billing_basis": "chatgpt_credits",
+          "tier": "ultrafast",
+          "valid_from": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://learn.chatgpt.com/docs/pricing#speed-multipliers"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        },
+        {
+          "id": "gpt-6.2-astra-api-ultrafast-20270301",
+          "model": "gpt-6.2-astra",
+          "billing_basis": "api_equivalent_usd",
+          "tier": "ultrafast",
+          "valid_from": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://developers.openai.com/api/docs/pricing"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        },
+        {
+          "id": "gpt-6.2-sol-credits-ultrafast-20261117",
+          "model": "gpt-6.2-sol",
+          "billing_basis": "chatgpt_credits",
+          "tier": "ultrafast",
+          "valid_from": "2026-11-17",
+          "valid_until": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://learn.chatgpt.com/docs/pricing#speed-multipliers",
+            "https://openai.com/index/introducing-gpt-6-2-astra-sol/"
+          ],
+          "confidence": "official",
+          "multiplier": "3"
+        },
+        {
+          "id": "gpt-6.2-sol-api-ultrafast-20261117",
+          "model": "gpt-6.2-sol",
+          "billing_basis": "api_equivalent_usd",
+          "tier": "ultrafast",
+          "valid_from": "2026-11-17",
+          "valid_until": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://developers.openai.com/api/docs/pricing",
+            "https://openai.com/index/introducing-gpt-6-2-astra-sol/"
+          ],
+          "confidence": "official",
+          "multiplier": "3"
+        },
+        {
+          "id": "gpt-6.2-sol-credits-ultrafast-20270301",
+          "model": "gpt-6.2-sol",
+          "billing_basis": "chatgpt_credits",
+          "tier": "ultrafast",
+          "valid_from": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://learn.chatgpt.com/docs/pricing#speed-multipliers"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        },
+        {
+          "id": "gpt-6.2-sol-api-ultrafast-20270301",
+          "model": "gpt-6.2-sol",
+          "billing_basis": "api_equivalent_usd",
+          "tier": "ultrafast",
+          "valid_from": "2027-03-01",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://developers.openai.com/api/docs/pricing"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        },
+        {
+          "id": "gpt-6-astra-credits-ultrafast-20260929",
+          "model": "gpt-6-astra",
+          "billing_basis": "chatgpt_credits",
+          "tier": "ultrafast",
+          "valid_from": "2026-09-29",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://learn.chatgpt.com/docs/pricing#speed-multipliers",
+            "https://developers.openai.com/api/docs/changelog?mw_entry=2026-09-29-6c7f4b1077236ab2",
+            "https://developers.openai.com/api/docs/guides/ultrafast-mode"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        },
+        {
+          "id": "gpt-6-astra-api-ultrafast-20260929",
+          "model": "gpt-6-astra",
+          "billing_basis": "api_equivalent_usd",
+          "tier": "ultrafast",
+          "valid_from": "2026-09-29",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://developers.openai.com/api/docs/pricing",
+            "https://developers.openai.com/api/docs/changelog?mw_entry=2026-09-29-6c7f4b1077236ab2",
+            "https://developers.openai.com/api/docs/guides/ultrafast-mode"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        },
+        {
+          "id": "gpt-6.1-sol-credits-ultrafast-20261008",
+          "model": "gpt-6.1-sol",
+          "billing_basis": "chatgpt_credits",
+          "tier": "ultrafast",
+          "valid_from": "2026-10-08",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://learn.chatgpt.com/docs/pricing#speed-multipliers",
+            "https://developers.openai.com/api/docs/changelog",
+            "https://learn.chatgpt.com/docs/changelog",
+            "https://developers.openai.com/api/docs/guides/ultrafast-mode"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        },
+        {
+          "id": "gpt-6.1-sol-api-ultrafast-20261008",
+          "model": "gpt-6.1-sol",
+          "billing_basis": "api_equivalent_usd",
+          "tier": "ultrafast",
+          "valid_from": "2026-10-08",
+          "verified_at": "2026-11-30",
+          "sources": [
+            "https://developers.openai.com/api/docs/pricing",
+            "https://developers.openai.com/api/docs/changelog",
+            "https://learn.chatgpt.com/docs/changelog",
+            "https://developers.openai.com/api/docs/guides/ultrafast-mode"
+          ],
+          "confidence": "official",
+          "multiplier": "6"
+        }
+      ]
+    },
     "rules": [
       {
         "id": "gpt-6-astra-credits-standard-20260908",
@@ -62,6 +253,7 @@
         "billing_basis": "chatgpt_credits",
         "speed": "fast",
         "valid_from": "2026-09-08",
+        "valid_until": "2026-11-30",
         "verified_at": "2026-09-11",
         "sources": [
           "https://learn.chatgpt.com/docs/pricing",
@@ -74,6 +266,25 @@
           "out_total": 1250
         },
         "multiplier": 2.5
+      },
+      {
+        "id": "gpt-6-astra-credits-fast-20261130",
+        "model": "gpt-6-astra",
+        "billing_basis": "chatgpt_credits",
+        "speed": "fast",
+        "valid_from": "2026-11-30",
+        "verified_at": "2026-11-30",
+        "sources": [
+          "https://learn.chatgpt.com/docs/pricing#speed-multipliers"
+        ],
+        "confidence": "user",
+        "rates": {
+          "in_uncached": 250,
+          "in_cache_read": 25,
+          "out_total": 1250
+        },
+        "multiplier": 2,
+        "note": "Published credit factor. November 30 is the local cutover; OpenAI does not give the first day of the 2x credit rate. Included plan usage draws down at 2.5x."
       },
       {
         "id": "gpt-6-sol-credits-standard-20260922",
@@ -100,6 +311,7 @@
         "billing_basis": "chatgpt_credits",
         "speed": "fast",
         "valid_from": "2026-09-22",
+        "valid_until": "2026-11-30",
         "verified_at": "2026-09-26",
         "sources": [
           "https://learn.chatgpt.com/docs/pricing",
@@ -112,6 +324,25 @@
           "out_total": 250
         },
         "multiplier": 2.5
+      },
+      {
+        "id": "gpt-6-sol-credits-fast-20261130",
+        "model": "gpt-6-sol",
+        "billing_basis": "chatgpt_credits",
+        "speed": "fast",
+        "valid_from": "2026-11-30",
+        "verified_at": "2026-11-30",
+        "sources": [
+          "https://learn.chatgpt.com/docs/pricing#speed-multipliers"
+        ],
+        "confidence": "user",
+        "rates": {
+          "in_uncached": 50,
+          "in_cache_read": 5,
+          "out_total": 250
+        },
+        "multiplier": 2,
+        "note": "Published credit factor. November 30 is the local cutover; OpenAI does not give the first day of the 2x credit rate. Included plan usage draws down at 2.5x."
       },
       {
         "id": "gpt-6.2-astra-credits-standard-20261117",
@@ -252,6 +483,7 @@
         "billing_basis": "chatgpt_credits",
         "speed": "fast",
         "valid_from": "2026-09-29",
+        "valid_until": "2026-11-30",
         "verified_at": "2026-10-06",
         "sources": [
           "https://learn.chatgpt.com/docs/pricing",
@@ -264,6 +496,25 @@
           "out_total": 250
         },
         "multiplier": 2.5
+      },
+      {
+        "id": "gpt-6.1-sol-credits-fast-20261130",
+        "model": "gpt-6.1-sol",
+        "billing_basis": "chatgpt_credits",
+        "speed": "fast",
+        "valid_from": "2026-11-30",
+        "verified_at": "2026-11-30",
+        "sources": [
+          "https://learn.chatgpt.com/docs/pricing#speed-multipliers"
+        ],
+        "confidence": "user",
+        "rates": {
+          "in_uncached": 50,
+          "in_cache_read": 2.5,
+          "out_total": 250
+        },
+        "multiplier": 2,
+        "note": "Published credit factor. November 30 is the local cutover; OpenAI does not give the first day of the 2x credit rate. Included plan usage draws down at 2.5x."
       },
       {
         "id": "gpt-6.1-terra-credits-standard-20261026",
@@ -290,6 +541,7 @@
         "billing_basis": "chatgpt_credits",
         "speed": "fast",
         "valid_from": "2026-10-26",
+        "valid_until": "2026-11-30",
         "verified_at": "2026-10-27",
         "sources": [
           "https://learn.chatgpt.com/docs/pricing",
@@ -302,6 +554,25 @@
           "out_total": 125
         },
         "multiplier": 2.5
+      },
+      {
+        "id": "gpt-6.1-terra-credits-fast-20261130",
+        "model": "gpt-6.1-terra",
+        "billing_basis": "chatgpt_credits",
+        "speed": "fast",
+        "valid_from": "2026-11-30",
+        "verified_at": "2026-11-30",
+        "sources": [
+          "https://learn.chatgpt.com/docs/pricing#speed-multipliers"
+        ],
+        "confidence": "user",
+        "rates": {
+          "in_uncached": 25,
+          "in_cache_read": 1.25,
+          "out_total": 125
+        },
+        "multiplier": 2,
+        "note": "Published credit factor. November 30 is the local cutover; OpenAI does not give the first day of the 2x credit rate. Included plan usage draws down at 2.5x."
       },
       {
         "id": "gpt-6-luna-credits-standard-20260922",
@@ -328,6 +599,7 @@
         "billing_basis": "chatgpt_credits",
         "speed": "fast",
         "valid_from": "2026-09-22",
+        "valid_until": "2026-11-30",
         "verified_at": "2026-09-26",
         "sources": [
           "https://learn.chatgpt.com/docs/pricing",
@@ -340,6 +612,25 @@
           "out_total": 12.5
         },
         "multiplier": 2.5
+      },
+      {
+        "id": "gpt-6-luna-credits-fast-20261130",
+        "model": "gpt-6-luna",
+        "billing_basis": "chatgpt_credits",
+        "speed": "fast",
+        "valid_from": "2026-11-30",
+        "verified_at": "2026-11-30",
+        "sources": [
+          "https://learn.chatgpt.com/docs/pricing#speed-multipliers"
+        ],
+        "confidence": "user",
+        "rates": {
+          "in_uncached": 2.5,
+          "in_cache_read": 0.25,
+          "out_total": 12.5
+        },
+        "multiplier": 2,
+        "note": "Published credit factor. November 30 is the local cutover; OpenAI does not give the first day of the 2x credit rate. Included plan usage draws down at 2.5x."
       },
       {
         "id": "gpt-5.6-sol-credits-standard-20260908",
@@ -2817,6 +3108,16 @@
           "source": "https://aistudio.google.com/docs/pricing#gemini-4-hydrogen",
           "verified_at": "2026-11-17",
           "note": "Gemini API Standard paid tier from the 2026-11-12 release. Context caching is implicit only. Output includes thinking tokens."
+        },
+        "gemini-4-hydrogen-tiered-high": {
+          "in_uncached": 1.5,
+          "in_cache_read": 0.075,
+          "in_cache_write_5m": null,
+          "in_cache_write_1h": null,
+          "out_total": 7.5,
+          "confidence": "PROXY",
+          "proxy_for": "gemini-4-hydrogen",
+          "note": "Antigravity variant of gemini-4-hydrogen (seen 2026-11-27..12-02); no separate public price. Priced as gemini-4-hydrogen under the Gemini 4 variant rule."
         },
         "gemini-4-neon": {
           "in_uncached": 3,
