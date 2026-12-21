@@ -15,6 +15,8 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
+import type { Database as SqliteDatabase } from "../src/db/sqlite";
+import { instrumentSql } from "./lib/sql-instrumentation";
 
 const [command, ...rest] = process.argv.slice(2);
 const args = new Map<string, string>();
@@ -93,41 +95,7 @@ class Recorder {
   }
 }
 let recorder: Recorder | null = null;
-const patched = new WeakSet<object>();
-function patchStatement(statement: any, sql: string) {
-  if (!statement || patched.has(statement)) return statement;
-  patched.add(statement);
-  for (const method of ["all", "get", "run", "values"] as const) {
-    const original = statement[method];
-    if (typeof original !== "function") continue;
-    statement[method] = function (...a: unknown[]) {
-      if (!recorder) return original.apply(statement, a);
-      const r = recorder, t = performance.now();
-      const out = original.apply(statement, a);
-      r.add(sql, performance.now() - t, Array.isArray(out) ? out.length : out ? 1 : 0);
-      return out;
-    };
-  }
-  const iterate = statement.iterate;
-  if (typeof iterate === "function") statement.iterate = function (...a: unknown[]) {
-    const inner = iterate.apply(statement, a);
-    if (!recorder) return inner;
-    const r = recorder;
-    return (function* () {
-      let ms = 0, rows = 0;
-      try {
-        while (true) { const t = performance.now(); const step = inner.next(); ms += performance.now() - t; if (step.done) break; rows++; yield step.value; }
-      } finally { r.add(sql, ms, rows); }
-    })();
-  };
-  return statement;
-}
-function instrument<T extends object>(db: T): T {
-  const d = db as any, query = d.query, prepare = d.prepare;
-  d.prepare = function (sql: string, ...a: unknown[]) { return patchStatement(prepare.call(d, sql, ...a), sql); };
-  d.query = function (sql: string) { return patchStatement(query.call(d, sql), sql); };
-  return db;
-}
+const instrument = (db: SqliteDatabase) => instrumentSql(db, () => recorder);
 async function recorded<T>(work: () => Promise<T> | T): Promise<{ value: T; ms: number; sql: Recorder }> {
   const r = new Recorder(), previous = recorder; recorder = r;
   const t = performance.now();

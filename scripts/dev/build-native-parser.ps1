@@ -27,8 +27,14 @@ function Exit-Code([scriptblock]$command) {
 }
 function Find-Cargo {
     $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+    if (-not $cargo) { return $null }
+    # A rustup shim can be present even when its toolchain has no Cargo binary.
+    if ((Exit-Code { & $cargo.Source --version }) -ne 0) {
+        Write-Host '[parse] Cargo is on PATH but cargo --version failed.'
+        return $null
+    }
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    if (-not $cargo -or -not (Test-Path -LiteralPath $vswhere)) { return $null }
+    if (-not (Test-Path -LiteralPath $vswhere)) { return $null }
     $msvc = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if (-not $msvc) { return $null }
     return $cargo.Source

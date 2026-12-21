@@ -7,8 +7,8 @@ import path from "node:path";
 const windows = test.skipIf(process.platform !== "win32");
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-for (const scenario of ["public", "git login", "token login", "no login", "bad checksum"] as const) {
-  windows(`native parser without Rust or gh: ${scenario}`, async () => {
+for (const scenario of ["public", "git login", "token login", "no login", "bad checksum", "broken cargo"] as const) {
+  windows(`native parser launcher: ${scenario}`, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-native-start-"));
     const scripts = path.join(root, "APP AI (fresh)", "scripts/dev");
     const crate = path.join(root, "APP AI (fresh)", "native/tokenatlas-parse");
@@ -16,6 +16,12 @@ for (const scenario of ["public", "git login", "token login", "no login", "bad c
     const script = path.join(scripts, "build-native-parser.ps1"), wrapper = path.join(root, "trial.ps1");
     fs.copyFileSync(path.join(import.meta.dir, "build-native-parser.ps1"), script);
     const payload = "synthetic parser payload";
+    const exe = path.join(crate, "target/release/tokenatlas-parse.exe");
+    if (scenario === "broken cargo") {
+      fs.mkdirSync(path.dirname(exe), { recursive: true });
+      fs.writeFileSync(exe, payload);
+      fs.writeFileSync(`${exe}.version`, "fixture-source");
+    }
     fs.writeFileSync(path.join(crate, "release.json"), JSON.stringify({ source_hash: "fixture-source", tag: "fixture-release",
       repo: "KNODEdev/tokenAtlas", asset: "parser.exe", sha256: createHash("sha256").update(payload).digest("hex") }));
     fs.writeFileSync(wrapper, `
@@ -24,9 +30,14 @@ $env:GIT_TERMINAL_PROMPT = 'original-prompt'
 $env:GCM_INTERACTIVE = 'original-interactive'
 function Get-Command {
     param($Name)
+    if ($Name -eq 'cargo' -and ${literal(scenario)} -eq 'broken cargo') { return @{Source='cargo'} }
     if ($Name -eq 'cargo' -or $Name -eq 'gh') { return $null }
     if ($Name -eq 'git') { return @{Name='git'} }
     Microsoft.PowerShell.Core\\Get-Command $Name
+}
+function cargo {
+    if ($args[0] -ne '--version') { throw 'attempted to build with broken Cargo' }
+    $global:LASTEXITCODE = 1
 }
 function bun {
     param($Script, $What)
@@ -68,15 +79,18 @@ exit $code
       const child = Bun.spawn(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", wrapper],
         { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
       const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-      const success = scenario === "public" || scenario === "git login" || scenario === "token login";
+      const success = scenario === "public" || scenario === "git login" || scenario === "token login" || scenario === "broken cargo";
       expect({ code, err }).toEqual({ code: success ? 0 : 1, err: "" });
       expect(out).not.toContain("synthetic-secret");
-      const exe = path.join(crate, "target/release/tokenatlas-parse.exe");
       expect(fs.existsSync(exe)).toBe(success);
       expect(fs.existsSync(`${exe}.version`)).toBe(success);
       if (success) {
         expect(fs.readFileSync(exe, "utf8")).toBe(payload);
         expect(fs.readFileSync(`${exe}.version`, "utf8").trim()).toBe("fixture-source");
+        if (scenario === "broken cargo") {
+          expect(out).toContain("cargo --version failed");
+          expect(out).toContain("Native parser matches its sources");
+        }
       } else if (scenario === "bad checksum") {
         expect(out).toContain("does not match the SHA-256");
         expect(fs.existsSync(path.join(crate, "target/download/parser.exe"))).toBe(false);
