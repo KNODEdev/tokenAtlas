@@ -72,17 +72,20 @@ function state(db: Database, key: string): string | null {
 }
 const putState = (db: Database, key: string, value: string) =>
   db.query("INSERT INTO subscription_capacity_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value").run(key, value);
-function discoveryStamp(db:Database,options:RateProducerOptions,now:number):string {
-  const rows=db.query("SELECT w.provider,w.account,w.counter,w.window_id,w.start_ts,w.end_ts,w.plan,w.readings,p.inputs_rev FROM limit_windows w LEFT JOIN window_point_values p ON p.provider=w.provider AND p.account=w.account AND p.counter=w.counter AND p.window_start=w.start_ts WHERE (w.provider IN ('claude','codex') AND w.window_minutes=10080) OR (w.provider='codex' AND w.window_minutes=300) ORDER BY w.provider,w.account,w.counter,w.seq").all() as Array<{end_ts:string}>;
-  const probes=db.query("SELECT provider,COUNT(*) n,COALESCE(SUM(revision),0) revision FROM probe_sources WHERE provider IN ('claude','codex') GROUP BY provider").all();
-  const stored=db.query('SELECT COUNT(*) n FROM subscription_capacity_windows').get();
+const RATE_PROVIDERS=["claude","codex"] as const;
+/** The state key of the inputs a provider's windows were last found complete from. */
+export const capacityInputsKey=(provider:string)=>"inputs:"+provider;
+function discoveryStamp(db:Database,options:RateProducerOptions,now:number,provider:string):string {
+  const rows=db.query("SELECT w.provider,w.account,w.counter,w.window_id,w.start_ts,w.end_ts,w.plan,w.readings,p.inputs_rev FROM limit_windows w LEFT JOIN window_point_values p ON p.provider=w.provider AND p.account=w.account AND p.counter=w.counter AND p.window_start=w.start_ts WHERE w.provider=? AND (w.window_minutes=10080 OR w.provider='codex' AND w.window_minutes=300) ORDER BY w.account,w.counter,w.seq").all(provider) as Array<{end_ts:string}>;
+  const probes=db.query("SELECT provider,COUNT(*) n,COALESCE(SUM(revision),0) revision FROM probe_sources WHERE provider=? GROUP BY provider").all(provider);
+  const stored=db.query('SELECT COUNT(*) n FROM subscription_capacity_windows WHERE provider=?').get(provider);
   return hash([RULE,CLAUDE_CAPACITY_RESULT_VERSION,CLAUDE_CODE_CAPACITY_ALGORITHM,options.rates.vendors?.anthropic,options.rates.vendors?.openai,options.rates.codex_accounting,options.catalog,options.config,
-    rows,rows.map(w=>Date.parse(w.end_ts)<=now),probes,loadPeriods(db,PLAN_PERIODS),stored]);
+    rows,rows.map(w=>Date.parse(w.end_ts)<=now),probes,loadPeriods(db,PLAN_PERIODS).filter(p=>p.provider===provider),stored]);
 }
 /** Stored summary rows only. Background preparation never runs in the route below. */
-function inputs(db: Database): Input[] {
-  return db.query("SELECT w.*,u.cycle,u.rail,u.reference,p.pp point_pp FROM limit_windows w LEFT JOIN window_usage u ON u.provider=w.provider AND u.account=w.account AND u.counter=w.counter AND u.window_id=w.window_id LEFT JOIN window_point_values p ON p.provider=w.provider AND p.account=w.account AND p.counter=w.counter AND p.window_start=w.start_ts WHERE (w.provider IN ('claude','codex') AND w.window_minutes=10080) OR (w.provider='codex' AND w.window_minutes=300) ORDER BY w.end_ts,w.start_ts")
-    .all() as Input[];
+function inputs(db: Database, providers: readonly string[]): Input[] {
+  return db.query("SELECT w.*,u.cycle,u.rail,u.reference,p.pp point_pp FROM limit_windows w LEFT JOIN window_usage u ON u.provider=w.provider AND u.account=w.account AND u.counter=w.counter AND u.window_id=w.window_id LEFT JOIN window_point_values p ON p.provider=w.provider AND p.account=w.account AND p.counter=w.counter AND p.window_start=w.start_ts WHERE w.provider IN (SELECT value FROM json_each(?)) AND (w.window_minutes=10080 OR w.provider='codex' AND w.window_minutes=300) ORDER BY w.end_ts,w.start_ts")
+    .all(JSON.stringify(providers)) as Input[];
 }
 
 /** Model samples extend the register; they do not change the capacity calibration's inputs. */
@@ -135,9 +138,12 @@ export function advanceSubscriptionRates(db: Database, options: RateProducerOpti
   if (options.canWrite && !options.canWrite()) return { processed: 0, pending: true };
   const now = options.now ?? Date.now();
   // Idle discovery reads published register keys only, never a per-window probe range or the stored traffic bodies.
-  const discovery=discoveryStamp(db,options,now);
-  if(state(db,'inputs')===discovery&&!db.query('SELECT 1 FROM subscription_capacity_dirty LIMIT 1').get())return {processed:0,pending:false};
-  const prepared = inputs(db).filter(w=>!options.providers||options.providers.includes(w.provider)).map(w => ({ ...w, cycle: capacityCycle(w.cycle) })), all=prepared.filter(w=>w.window_minutes===10080);
+  // A window depends on its own provider's rows alone, so a reading of one provider never checks the other's history again.
+  const scope=RATE_PROVIDERS.filter(p=>(!options.providers||options.providers.includes(p))&&(state(db,capacityInputsKey(p))!==discoveryStamp(db,options,now,p)
+    ||!!db.query("SELECT 1 FROM subscription_capacity_dirty WHERE provider IN (?,'*') LIMIT 1").get(p)));
+  if(!scope.length)return {processed:0,pending:false};
+  const inScope=(row:{provider:string})=>(scope as readonly string[]).includes(row.provider);
+  const prepared = inputs(db,scope).map(w => ({ ...w, cycle: capacityCycle(w.cycle) })), all=prepared.filter(w=>w.window_minutes===10080);
   const sources=options.config.sources.map(s=>{
     if (!s.vendor || !s.home) throw new Error("Capacity sources need an explicit vendor and archive home");
     return {...s,vendor:s.vendor,home:s.home,source_home:s.source_home ?? undefined};
@@ -145,10 +151,10 @@ export function advanceSubscriptionRates(db: Database, options: RateProducerOpti
   const accounts = {version:2 as const,sources,subscriptions:options.config.subscriptions.map(s=>({...s,account:s.account ?? undefined}))};
   const homes = subscriptionMaps(db,accounts).homeToSubId;
   const eras = buildEraIndex(periodEras(db,accounts), "instant");
-  const dirty = db.query("SELECT * FROM subscription_capacity_dirty").all() as Array<{ provider: string; account: string; from_ms: number; until_ms: number | null; sequence: number }>;
+  const dirty = (db.query("SELECT * FROM subscription_capacity_dirty").all() as Array<{ provider: string; account: string; from_ms: number; until_ms: number | null; sequence: number }>).filter(d => d.provider === "*" || inScope(d));
   const sumsDirty=db.query('SELECT provider,account,counter,from_ms,until_ms FROM window_usage_dirty').all() as Array<{provider:string;account:string;counter:string;from_ms:number;until_ms:number|null}>;
-  const stored = db.query("SELECT provider,account,counter,window_id,signature,checked,scope_start,body FROM subscription_capacity_windows").all() as
-    Array<{ provider: string; account: string; counter: string; window_id: string; signature: string; checked: number; scope_start: string; body: string }>;
+  const stored = (db.query("SELECT provider,account,counter,window_id,signature,checked,scope_start,body FROM subscription_capacity_windows").all() as
+    Array<{ provider: string; account: string; counter: string; window_id: string; signature: string; checked: number; scope_start: string; body: string }>).filter(inScope);
   const idOf = (w: Pick<LimitWindowRow, "provider" | "account" | "counter" | "window_id">) => JSON.stringify([w.provider,w.account,w.counter,w.window_id]);
   const known = new Map(stored.map(w => [idOf(w), w]));
   const firstStarts = new Map((db.query("SELECT provider,account,plan,MIN(start_ts) first FROM limit_windows GROUP BY provider,account,plan").all() as
@@ -169,9 +175,15 @@ export function advanceSubscriptionRates(db: Database, options: RateProducerOpti
     return probeRevisions.get(idOf(w));
   };
   const pendingSums = new Set((db.query("SELECT provider,account,counter,window_id FROM window_usage_pending").all() as LimitWindowRow[]).map(idOf));
-  let processed = 0, pending = false;
+  // While an account's readings are still being divided into windows, a result would come from an unfinished register and be replaced a turn later.
+  const accountOf = (w: { provider: string; account: string }) => JSON.stringify([w.provider,w.account]);
+  const dividing = new Set((db.query("SELECT DISTINCT provider,account FROM limit_window_state WHERE inputs_from IS NOT NULL OR changed_from IS NOT NULL OR status='filling' OR resolve=1").all() as
+    Array<{ provider: string; account: string }>).map(accountOf));
+  let processed = 0, limited = false;
+  const waiting = new Set<string>();
   for (const w of all) {
     if (w.provider === "claude" && parseCounter(w.counter, w.window_minutes).kind !== "weekly_all") continue;
+    if (dividing.has(accountOf(w))) { waiting.add(w.provider); continue; }
     const boundary = boundaries.get(idOf(w))!;
     // Only this provider's configuration; an unrelated vendor change is not a dependency.
     const cohort = all.filter(x => x.provider === w.provider && x.account === w.account
@@ -181,7 +193,7 @@ export function advanceSubscriptionRates(db: Database, options: RateProducerOpti
     // Pending summaries retain their last publication. Do not inspect or hash their historical inputs again.
     if (calibrationInputs.some(x => pendingSums.has(idOf(x)) || sumsDirty.some(d =>
       (d.provider==='*'||d.provider===x.provider)&&(d.account==='*'||d.account===x.account)&&(d.counter==='*'||d.counter===x.counter)
-      &&d.from_ms<Date.parse(x.end_ts)&&(d.until_ms===null||d.until_ms>Date.parse(x.start_ts))))) { pending = true; continue; }
+      &&d.from_ms<Date.parse(x.end_ts)&&(d.until_ms===null||d.until_ms>Date.parse(x.start_ts))))) { waiting.add(w.provider); continue; }
     const models=[...new Set(calibrationInputs.flatMap(x=>x.rail?(JSON.parse(x.rail) as WindowRailSums).by_model?.flatMap(m=>m.model?[m.model]:[])??[]:[]))];
     const vendor=referenceFingerprint(options.rates,w.provider,day(w.end_ts),models);
     const signature = hash([RULE, ...(w.provider === "claude" ? [CLAUDE_CAPACITY_RESULT_VERSION, CLAUDE_CODE_CAPACITY_ALGORITHM] : []), boundary, vendor, w.provider === "codex" ? options.rates.codex_accounting : null,
@@ -192,7 +204,7 @@ export function advanceSubscriptionRates(db: Database, options: RateProducerOpti
     const checked = Math.max(0, ...dirty.filter(d => (d.provider === "*" || d.provider === w.provider) && (d.account === "*" || d.account === w.account)
       && d.from_ms < Date.parse(w.end_ts) && (d.until_ms === null || d.until_ms > Date.parse(boundary.from))).map(d => d.sequence));
     if (old?.signature === signature && old.checked >= checked) continue;
-    if (processed >= (options.limit ?? 1) || options.canWrite && !options.canWrite()) { pending = true; break; }
+    if (processed >= (options.limit ?? 1) || options.canWrite && !options.canWrite()) { limited = true; break; }
     const until = day(iso(Date.parse(w.end_ts) - 1));
     let capacity: SubscriptionCapacity | null = null;
     if (Date.parse(boundary.from) <= Date.parse(w.start_ts)) {
@@ -211,6 +223,7 @@ export function advanceSubscriptionRates(db: Database, options: RateProducerOpti
     }).immediate();
     processed++;
   }
+  const pending = limited || waiting.size > 0;
   // Removed windows disappear together with their derived facts.
   const ids = new Set(all.map(idOf));
   db.transaction(() => {
@@ -218,16 +231,16 @@ export function advanceSubscriptionRates(db: Database, options: RateProducerOpti
       const vendor = currentVendor(subscription.vendor);
       if (vendor === "claude" || vendor === "codex") putState(db, "account:" + subscription.id.toLowerCase(), vendor);
     }
-    for (const old of stored) if ((!options.providers||options.providers.includes(old.provider))&&!ids.has(idOf(old))) {
+    for (const old of stored) if (!ids.has(idOf(old))) {
       db.query("DELETE FROM subscription_capacity_windows WHERE provider=? AND account=? AND counter=? AND window_id=?").run(old.provider,old.account,old.counter,old.window_id);
       putState(db, "revision", String(Number(state(db, "revision") ?? 0) + 1));
     }
     // An unfinished range remains durable. Completed signatures prevent expensive work on restart.
     putState(db,"ready",pending ? "0" : "1");
-    if (!pending) {
-      for (const d of dirty) db.query("DELETE FROM subscription_capacity_dirty WHERE provider=? AND account=? AND from_ms=? AND sequence=?").run(d.provider,d.account,d.from_ms,d.sequence);
-      putState(db, "ready", "1");
-      putState(db,'inputs',discoveryStamp(db,options,now));
+    if (!limited) {
+      for (const d of dirty) if (d.provider === "*" ? !pending : !waiting.has(d.provider))
+        db.query("DELETE FROM subscription_capacity_dirty WHERE provider=? AND account=? AND from_ms=? AND sequence=?").run(d.provider,d.account,d.from_ms,d.sequence);
+      for (const p of scope) if (!waiting.has(p)) putState(db,capacityInputsKey(p),discoveryStamp(db,options,now,p));
     }
   }).immediate();
   return { processed, pending };

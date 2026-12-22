@@ -4,7 +4,7 @@ import {contextDetailsState,contextWindowRangesPending} from "../db/codex-contex
 import {hasFinalContext,finalContextDatabase,finalHash,finalState,setFinalState} from "./codex-context-final-store";
 import {computeFinalContextWindow,finalContextPolicy,type FinalWindowSource} from "./codex-context-final-window";
 import {advanceProjectPlanFacts,type PreparedProjectCall} from "./project-plan-producer";
-import {advanceSubscriptionRates,type RateProducerOptions} from "./subscription-rate";
+import {advanceSubscriptionRates,capacityInputsKey,type RateProducerOptions} from "./subscription-rate";
 import {readCodexEventRange,resolveCodexLedgerEventOwner,normalizePublishedCodexTier,getPublishedCodexLedgerGroup} from "./codex-priced-events";
 import {loadAccountResolver} from "./account-resolver";
 import {prepareCodexPricing,resolveCodexAccountingConfig} from "./codex-accounting-pricing";
@@ -105,7 +105,7 @@ export function advanceFinalContext(db:Database,options:RateProducerOptions){
      }
      setFinalState(db,"account:"+key.account,String(Number(finalState(db,"account:"+key.account)??0)+1));
      db.query("DELETE FROM codex_context_final_pending WHERE account=? AND counter=? AND window_id=?").run(...args);
-     db.query("DELETE FROM codex_context_final_subscription_capacity_state WHERE key='inputs'").run();
+     db.query("DELETE FROM codex_context_final_subscription_capacity_state WHERE key=?").run(capacityInputsKey("codex"));
      setFinalState(db,"revision",String(Number(finalState(db,"revision")??0)+1));
    }).immediate();processed++;
  }

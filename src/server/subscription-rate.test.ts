@@ -318,3 +318,66 @@ test("a one-window turn skips pending cohorts and resumes without replacing thei
     expect(readCapacityWindows(f.db)).toEqual(incremental);
   } finally { f.cleanup(); }
 });
+
+test("a change of one provider never checks the other's windows again, and its waiting sums hold back only itself", () => {
+  const f = setup();
+  try {
+    const counter = '["weekly_all","weekly",10080]', start = "2026-01-01T00:00:00.000Z", end = "2026-01-08T00:00:00.000Z";
+    f.db.query("INSERT INTO limit_windows(provider,account,counter,seq,window_id,start_ts,end_ts,reset_ts,cycle_end_basis,window_minutes,plan,plan_detail,plan_mismatch,readings,manual,start_drop,end_drop,seen_reset,last_input) VALUES('claude','claude1',?,0,'c1',?,?,?,'reset',10080,'max',NULL,0,'[]',NULL,NULL,NULL,1,?)")
+      .run(counter, start, end, end, end);
+    f.db.query("INSERT INTO window_usage(provider,account,counter,window_id,start_ts,end_ts,cycle,rail,readings,slices,reference) SELECT 'claude','claude1',?,'c1',start_ts,end_ts,cycle,rail,readings,slices,reference FROM window_usage WHERE window_id='a1'").run(counter);
+    f.settle();
+    expect([...f.computed].sort()).toEqual(["a1", "a2", "b1", "c1"]);
+    const advance = () => {
+      f.computed.length = 0;
+      const turn = advanceSubscriptionRates(f.db, { rates, catalog, config, now, limit: 10, calculate: f.calculate })!;
+      return { ...turn, computed: [...f.computed].sort() };
+    };
+    const change = (provider: string, account: string) =>
+      markWindowAnswersDirty(f.db, { provider, account, fromMs: Date.parse(start), untilMs: Date.parse(end) });
+    const outdate = (id: string) => f.db.query("UPDATE subscription_capacity_windows SET signature='outdated' WHERE window_id=?").run(id);
+    const queued = () => (f.db.query("SELECT DISTINCT provider FROM subscription_capacity_dirty ORDER BY provider").all() as Array<{ provider: string }>).map(row => row.provider);
+
+    // An outdated signature is replaced as soon as its window is checked, so it shows which windows a turn read.
+    outdate("a1"); outdate("c1");
+    change("claude", "claude1");
+    expect(advance()).toEqual({ processed: 1, pending: false, computed: ["c1"] });
+    outdate("c1");
+    change("codex", "codex1");
+    expect(advance()).toEqual({ processed: 2, pending: false, computed: ["a1", "a2"] });
+    expect(queued()).toEqual([]);
+
+    f.db.exec("INSERT INTO window_usage_pending(provider,account,counter,window_id) SELECT provider,account,counter,window_id FROM window_usage WHERE window_id='c1'");
+    change("claude", "claude1"); change("codex", "codex1");
+    expect(advance()).toEqual({ processed: 2, pending: true, computed: ["a1", "a2"] });
+    expect(queued()).toEqual(["claude"]);
+    outdate("a1");
+    expect(advance()).toEqual({ processed: 0, pending: true, computed: [] });
+    f.db.exec("DELETE FROM window_usage_pending WHERE window_id='c1'");
+    expect(advance()).toEqual({ processed: 1, pending: false, computed: ["c1"] });
+    expect(queued()).toEqual([]);
+    expect(advance()).toEqual({ processed: 0, pending: false, computed: [] });
+  } finally { f.cleanup(); }
+});
+
+test("an account whose readings are still being divided into windows waits, and the others go on", () => {
+  const f = setup();
+  try {
+    f.settle();
+    const before = readCapacityWindows(f.db, "codex1");
+    const advance = () => {
+      f.computed.length = 0;
+      const turn = advanceSubscriptionRates(f.db, { rates, catalog, config, now, limit: 10, calculate: f.calculate })!;
+      return { ...turn, computed: [...f.computed].sort() };
+    };
+    const divide = (changed: number | null) => f.db.query(`INSERT INTO limit_window_state(provider,account,scope,version,status,changed_from) VALUES('codex','codex1','["codex",10080]',1,'ready',?)
+      ON CONFLICT(provider,account,scope) DO UPDATE SET changed_from=excluded.changed_from`).run(changed);
+    divide(Date.parse("2026-01-02"));
+    markWindowAnswersDirty(f.db, { provider: "codex", account: "*", fromMs: Date.parse("2026-01-02"), untilMs: Date.parse("2026-01-03") });
+    expect(advance()).toEqual({ processed: 1, pending: true, computed: ["b1"] });
+    expect(readCapacityWindows(f.db, "codex1")).toEqual(before);
+    divide(null);
+    expect(advance()).toEqual({ processed: 2, pending: false, computed: ["a1", "a2"] });
+    expect(advance()).toEqual({ processed: 0, pending: false, computed: [] });
+  } finally { f.cleanup(); }
+});
