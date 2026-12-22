@@ -37,6 +37,8 @@ export interface RosterCard {
   second: RosterSecondWindow | null;
   live: RosterAccount["live"];
   spent: boolean;
+  /** When the account gave `usedPercent`; null for an estimate or a vendor without a dated reading. */
+  readAt?: string | null;
   usedPercent: number | null;
   elapsedPercent: number | null;
   ppAhead: number | null;

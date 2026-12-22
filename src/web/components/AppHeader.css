@@ -37,6 +37,21 @@
 .shell-privacy:hover { background: var(--accent-soft); }
 .shell-privacy[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: var(--lift-pressed); }
 
+/* Simple | Advanced: the one filled switch, so the current view is plain at a glance (user approval 2026-12-22). */
+.shell-view { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--s-2); }
+.shell-view > span { margin-right: var(--s-2); color: var(--muted); font-size: var(--fs-4); }
+.shell-view > button {
+  height: 28px; padding: 0 var(--s-6); border: 1px solid transparent; border-radius: var(--r-control); background: transparent;
+  color: var(--muted); font-family: var(--font-sans); font-size: var(--fs-4); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+}
+.shell-view > button:hover { color: var(--text); background: var(--accent-soft); }
+.shell-view > button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: var(--fw-semibold); }
+
+/* The switch takes its room from the search field alone; a narrow window then drops the two captions. */
+.shell-header:not(.is-compact) .shell-search { min-width: calc(var(--s-12) * 2); }
+.shell-header > .ui-selector { flex-shrink: 0; }
+@media (max-width: 1240px) { .shell-view > span, .shell-user-name { display: none; } }
+
 /* OpenAI context-in-price preview: a switch for the whole app; on, it glows in the accent so it cannot be missed. */
 .shell-context {
   flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--s-3); height: 28px; padding: 0 var(--s-5);
@@ -91,6 +106,9 @@
 .shell-menu-icon { width: 14px; text-align: center; font-family: var(--font-mono); font-size: var(--fs-3); color: var(--faint); }
 .shell-menu-label { flex: 1; min-width: 0; }
 .shell-menu-hint { font-family: var(--font-mono); font-size: var(--fs-1); color: var(--faint); }
+
+/* A preference that could not be saved: one line under the status bar. */
+.shell-alert { margin: 0; padding: var(--s-3) var(--s-9); border-bottom: var(--rule); }
 
 /* Shell frame: navigation bar full height, everything else in a column beside it. */
 .shell { display: flex; min-height: 100vh; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: var(--fs-5); line-height: 1.45; letter-spacing: normal; }

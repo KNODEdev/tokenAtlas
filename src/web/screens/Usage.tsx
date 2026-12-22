@@ -179,7 +179,7 @@ function UsageTiles({ rows, reviewRows }: { rows: GlobalUsageRow[]; reviewRows: 
 // Chart geometry in CSS pixels; the width follows the card.
 const X0 = 64, RIGHT_GUTTER = 110, Y0 = 232, YT = 22, CHART_HEIGHT = 270;
 
-function UsageChart({ periods, series, metric, group, selected, onSelect }: {
+export function UsageChart({ periods, series, metric, group, selected, onSelect }: {
   periods: UsagePeriod[]; series: UsageSeriesItem[]; metric: UsageMetric; group: UsageGrouping; selected: string | null; onSelect: (day: string | null) => void;
 }) {
   const { t, locale } = useI18n();
@@ -252,7 +252,7 @@ function UsageChart({ periods, series, metric, group, selected, onSelect }: {
   </div>;
 }
 
-function UsageLegend({ series, shares }: { series: UsageSeriesItem[]; shares: Map<string, number> }) {
+export function UsageLegend({ series, shares }: { series: UsageSeriesItem[]; shares: Map<string, number> }) {
   return <div className="mono usage-legend">{series.map(item => <span key={item.key}><i style={{ background: item.color }} />{item.label} {pct((shares.get(item.key) ?? 0) * 100, 1)}</span>)}</div>;
 }
 

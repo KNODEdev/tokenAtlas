@@ -36,3 +36,4 @@ import "./components/CapacityPromotionsPanel.css";
 import "./components/SourceHealthPanel.css";
 import "./screens/Projects.css";
 import "./screens/FirstRun.css";
+import "./screens/simple/Simple.css";

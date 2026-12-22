@@ -1,0 +1,5 @@
+/* Settings › Application: one row per choice, its control at the right end. */
+.application-settings { max-width: calc(var(--s-12) * 18); }
+.application-setting { display: flex; align-items: center; justify-content: space-between; gap: var(--s-8); padding: var(--s-7) 0; border-bottom: var(--rule); }
+.application-setting strong { display: block; font-size: var(--fs-5); font-weight: var(--fw-semibold); }
+.application-setting small { display: block; margin-top: var(--s-1); color: var(--muted); font-size: var(--fs-4); }

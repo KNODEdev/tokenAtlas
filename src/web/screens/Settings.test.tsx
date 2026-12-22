@@ -55,13 +55,13 @@ const catalog: PlansCatalog = {
   ],
 };
 describe("Settings tabs", () => {
-  it("shows three tabs without group labels, Accounts first, named apart from the Data sources screen", () => {
+  it("shows four tabs without group labels, Accounts first and the application last, named apart from the Data sources screen", () => {
     const options = settingsTabOptions(translate);
     expect(options.map((option) => [option.value, option.label])).toEqual([
-      ["accounts", "Accounts"], ["computers", "Computers and data"], ["pricing", "Price lists"],
+      ["accounts", "Accounts"], ["computers", "Computers and data"], ["pricing", "Price lists"], ["application", "Application"],
     ]);
     const pl = settingsTabOptions((_en, plText) => plText);
-    expect(pl.map((option) => option.label)).toEqual(["Konta", "Komputery i dane", "Cenniki"]);
+    expect(pl.map((option) => option.label)).toEqual(["Konta", "Komputery i dane", "Cenniki", "Aplikacja"]);
     expect(pl.map((option) => option.label)).not.toContain("Źródła danych");
   });
 

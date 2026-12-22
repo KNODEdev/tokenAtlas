@@ -18,7 +18,7 @@ import "./ModelUnitCost.css";
 import "./AllowanceSummary.css";
 
 type T = (en: string, pl: string, values?: Array<string | number>) => string;
-interface SideView { side: AllowanceSide; name: string; color: string }
+export interface SideView { side: AllowanceSide; name: string; color: string }
 
 /**
  * Value → Summary (UR-014 REQ-061): what one weekly allowance buys, month by month, for one subscription or two side by
@@ -68,7 +68,7 @@ export function AllowanceSummary({ dataRevision }: { dataRevision?: number }) {
   </Card></section>;
 }
 
-function sideName(candidate: AllowanceCandidate | undefined, side?: AllowanceSide): string {
+export function sideName(candidate: AllowanceCandidate | undefined, side?: AllowanceSide): string {
   const provider = providerName(candidate?.provider ?? side?.provider ?? "");
   const plan = candidate?.plan_label ?? candidate?.plan;
   return plan ? `${provider} ${plan}` : provider || (side?.account ?? "");
@@ -191,8 +191,10 @@ function ModelsCard({ sides, since, until, t, locale }: { sides: SideView[]; sin
 interface Bar { view: SideView; value: number; stats?: AllowanceStats; partial?: AllowancePartial; plans?: string[] }
 interface Group { key: string; label: string; sub: string | null; ratio: AllowanceRatio | null; bars: Array<Bar | null> }
 
-function MonthsChart({ sides, ratios, unit, format, t, locale }: {
+export function MonthsChart({ sides, ratios, unit, format, t, locale, ratioNote }: {
   sides: SideView[]; ratios: AllowanceRatio[]; unit: AllowanceUnit; format: ReturnType<typeof capacityUnitFormat>; t: T; locale: string;
+  /** The month's comparison in the caller's words (the simple view's "Claude 2.4×") instead of the B ÷ A ratio. */
+  ratioNote?: (ratio: AllowanceRatio) => string;
 }) {
   const [ref, width] = useWidth(900);
   const hatchId = `allowance-hatch-${useId().replace(/:/g, "")}`;
@@ -236,8 +238,8 @@ function MonthsChart({ sides, ratios, unit, format, t, locale }: {
         return <g key={group.key}>
           <text className="allowance-month" x={center} y={16} textAnchor="middle">{group.label}</text>
           {group.sub && <text className="muc-tick" x={center} y={32} textAnchor="middle">{group.sub}</text>}
-          {group.ratio?.ratio != null && <text className="allowance-ratio" x={center} y={36} textAnchor="middle" style={{ fill: ratioTone(group.ratio) }}>
-            {slot >= 220 ? `${sides[1]?.name ?? "B"} ÷ ${sides[0]?.name ?? "A"} ${ratioText(group.ratio, locale)}` : ratioText(group.ratio, locale)}</text>}
+          {group.ratio?.ratio != null && <text className="allowance-ratio" x={center} y={36} textAnchor="middle" style={{ fill: ratioNote ? "var(--muted)" : ratioTone(group.ratio) }}>
+            {ratioNote ? ratioNote(group.ratio) : slot >= 220 ? `${sides[1]?.name ?? "B"} ÷ ${sides[0]?.name ?? "A"} ${ratioText(group.ratio, locale)}` : ratioText(group.ratio, locale)}</text>}
           {group.bars.map((item, slotIndex) => {
             if (!item) return null;
             const x = first + slotIndex * (bar + gap), top = y(item.value), path = barPath(x, top, bar, bottom);

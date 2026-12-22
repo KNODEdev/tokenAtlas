@@ -15,4 +15,8 @@ export const WindowCompare = deferredScreen(async () => ({ default: (await impor
 export const AllAggregate = deferredScreen(async () => ({ default: (await import("./AllAggregate")).AllAggregate }));
 export const Projects = deferredScreen(async () => ({ default: (await import("./Projects")).Projects }));
 export const Value = deferredScreen(async () => ({ default: (await import("./Value")).Value }));
+export const SimpleOverview = deferredScreen(async () => ({ default: (await import("./simple/SimpleOverview")).SimpleOverview }));
+export const SimpleValue = deferredScreen(async () => ({ default: (await import("./simple/SimpleValue")).SimpleValue }));
+export const SimpleUsage = deferredScreen(async () => ({ default: (await import("./simple/SimpleUsage")).SimpleUsage }));
+export const SimpleProjects = deferredScreen(async () => ({ default: (await import("./simple/SimpleProjects")).SimpleProjects }));
 export const UsageActivity = deferredScreen(async () => ({ default: (await import("./UsageActivity")).UsageActivity }));

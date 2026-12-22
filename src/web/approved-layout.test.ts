@@ -103,10 +103,13 @@ import path from "node:path";
 // consent. Same families and weights; no token, layout or control changed.
 // 2026-11-18: owner approved the current App, entry point and header as the layout baseline.
 // Integrated the onboarding gate, subscription visibility, and metric history into the existing shell.
+// 2026-12-22: owner approved the simple-view mockup ("Tak, wdrażaj"): App renders four simple pages (screens/simple) with a
+// shorter menu, the header gets the Simple | Advanced switch, and the strip under the header goes: its settings move to
+// Settings → Application and its second tour is dropped. The advanced view's screens and controls are otherwise unchanged.
 const baseline = [
-  ["src/web/App.tsx", "82c1d8b30fe1255bea4a6a62c57d40796a80a48e"],
+  ["src/web/App.tsx", "1d3e03354fdb869640b1e788e7eba5dbcd8f6182"],
   ["src/web/main.tsx", "9edc3ac8514ce0a8d236c08c247f81986db7a603"],
-  ["src/web/components/AppHeader.tsx", "998b67cd5b19e1e1b7bd941801675f34a7c7b843"],
+  ["src/web/components/AppHeader.tsx", "40a1ac11693aeb4af9a63a842af30340ffd3133a"],
   ["src/web/components/VendorOverview.tsx", "54945167afb87db2c69e6bebe96802bab272e56d"],
   ["src/web/lib/useBreakpoint.ts", "6eaa84f0639726bc4f9fa9c4b6746c605d738e41"],
   ["src/web/index.css", "1454091035a126c654f1c0494685f0e3de2b87c4"],

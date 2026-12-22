@@ -1,0 +1,59 @@
+/* The simple view's pages (approved mockup, 2026-12-22). Layout over the shared primitives; no new colours or type sizes. */
+.simple-page { display: flex; flex-direction: column; gap: var(--s-10); min-width: 0; padding: var(--s-10) var(--s-9) var(--s-12); }
+.simple-claim h2 { margin: 0; font-size: var(--fs-8); font-weight: var(--fw-display); line-height: 1.2; letter-spacing: var(--ls-tight); }
+.simple-claim-head { display: flex; align-items: center; gap: var(--s-5); }
+.simple-claim-action { margin-left: auto; }
+.simple-claim p { margin: var(--s-3) 0 0; color: var(--muted); font-size: var(--fs-6); }
+.simple-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4) var(--s-9); flex-wrap: wrap; margin-bottom: var(--s-6); }
+.simple-head h3 { margin: 0; font-size: var(--fs-section); font-weight: var(--fw-semibold); }
+.simple-dot { flex: 0 0 auto; width: var(--s-5); height: var(--s-5); border-radius: var(--r-dot); }
+.simple-link { padding: 0; border: 0; background: transparent; color: var(--accent); font-family: var(--font-sans); font-size: var(--fs-4); font-weight: var(--fw-semibold); cursor: pointer; }
+.simple-link:hover { text-decoration: underline; text-underline-offset: var(--s-2); }
+
+/* Subscriptions, three or four to a row: the whole card selects; only its source link is a second control. */
+.simple-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-6); }
+.simple-cards[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.simple-card { position: relative; display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; padding: var(--s-6) var(--s-6) var(--s-7); border: 1px solid var(--line2); border-radius: var(--r-card); background: var(--surface); }
+.simple-card:hover { background: var(--raised); }
+.simple-card[data-selected] { border-color: var(--accent); background: var(--band); }
+.simple-card-head { display: flex; align-items: center; gap: var(--s-3); min-height: var(--s-10); }
+.simple-card-pick { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); font-family: var(--font-sans); font-size: var(--fs-6); font-weight: var(--fw-semibold); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.simple-card-pick::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-card); }
+.simple-card-pick:focus-visible { outline: none; }
+.simple-card-pick:focus-visible::after { outline: var(--s-1) solid var(--accent); outline-offset: var(--s-1); }
+.simple-card .simple-link { position: relative; z-index: 1; align-self: flex-start; }
+.simple-card-left { display: flex; align-items: baseline; gap: var(--s-4); color: var(--muted); }
+.simple-card-left .ui-figure { color: var(--text); font-size: var(--fs-9); line-height: 1.1; }
+.simple-card[data-risk] .simple-card-left .ui-figure { color: var(--crit); }
+.simple-card-meter { position: relative; }
+.simple-card-meter > i { position: absolute; top: calc(var(--s-2) * -1); bottom: calc(var(--s-2) * -1); width: var(--s-1); background: var(--text); }
+.simple-card-note { color: var(--muted); font-size: var(--fs-4); }
+.simple-card-note.is-warn { color: var(--warn); }
+
+/* Previous windows: the rail's rows laid side by side. */
+.simple-windows { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--s-4); }
+.simple-windows .rail-row { min-width: 0; padding: var(--s-4) var(--s-5) var(--s-5); border: 1px solid var(--line2); border-radius: var(--r-card); }
+.simple-windows .rail-row[aria-pressed="true"] { border-color: var(--accent); }
+.simple-windows .rail-row-head { justify-content: space-between; }
+.simple-windows .rail-row-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.simple-windows .rail-shape { height: var(--s-11); }
+
+/* Value: one or two plans side by side. */
+.simple-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(var(--s-12) * 8), 1fr)); gap: var(--s-10) var(--s-12); padding: var(--s-9) 0; border-block: var(--rule); }
+.simple-plan { min-width: 0; display: grid; gap: var(--s-6); align-content: start; }
+.simple-plan-name { display: flex; align-items: center; gap: var(--s-4); font-size: var(--fs-6); font-weight: var(--fw-semibold); }
+.simple-plan-worth .ui-figure { font-size: var(--fs-9); line-height: 1.1; }
+.simple-plan-worth p { margin: var(--s-3) 0 0; color: var(--muted); }
+.simple-plan-facts { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: var(--s-6) var(--s-11); margin: 0; }
+.simple-plan-facts dt { color: var(--muted); font-size: var(--fs-4); }
+.simple-plan-facts dd { margin: var(--s-1) 0 0; font-size: var(--fs-6); font-weight: var(--fw-semibold); }
+
+/* A share as a number and a bar beside it. */
+.simple-share { display: flex; align-items: center; gap: var(--s-5); }
+.simple-share > .ui-bar { flex: 1; max-width: calc(var(--s-12) * 7); }
+
+/* Projects: the split of the work as one bar in shades of the accent. */
+.simple-split { display: flex; gap: var(--s-1); height: var(--s-10); }
+.simple-split > span { min-width: var(--s-1); border-radius: var(--r-bar); background: var(--accent); }
+.simple-project { display: flex; align-items: center; gap: var(--s-4); min-width: 0; }
+.simple-project > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

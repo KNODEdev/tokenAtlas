@@ -51,12 +51,17 @@ function applyProbe(core: CardCore, probe: RosterProbe | null, nowMs: number): C
     emptyReason: core.emptyReason ?? copy.line,
   };
 }
+/** The newest dated reading behind the card's percent, whichever source holds it. */
+function readAtOf(a: RosterAccount): string | null {
+  return a.live?.ts ?? a.claude_meters?.weekly?.measured_at ?? a.claude?.current?.measured_at ?? a.glm?.measured_at
+    ?? a.probe?.reading?.ts ?? a.gemini?.ts ?? null;
+}
 export function buildRoster(res: RosterResponse, nowMs = Date.now()): RosterCard[] {
   let codexSeen = 0;
   let geminiSeen = 0;
   return res.accounts.map((a) => {
     const activity = activityOf(a);
-    const card = (core: CardCore): RosterCard => ({ ...applyProbe(core, a.probe, nowMs), ...activity, accountSources: a.account_sources });
+    const card = (core: CardCore): RosterCard => ({ ...applyProbe(core, a.probe, nowMs), ...activity, accountSources: a.account_sources, readAt: readAtOf(a) });
     if (a.glm) return card(glmCard(a, "var(--glm)"));
     if (a.basis === "quota" || a.gemini)
       return card(geminiCard(a, vendorShade("var(--gemini)", geminiSeen++)));

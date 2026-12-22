@@ -214,6 +214,21 @@ export function sectionScreen(section: NavSection): ScreenId {
 export function navScreen(screen: ScreenId): ScreenId {
   return sectionScreen(navLocation(screen).section);
 }
+/** The simple view's pages (user approval 2026-12-22): the first view of four sections, each with its full counterpart. */
+export type SimplePage = "overview" | "value" | "usage" | "projects";
+const SIMPLE_PAGES = new Set<SectionId>(["overview", "value", "usage", "projects"]);
+/** The simple page drawn for a screen; null for screens that exist only in the advanced view (and for Settings). */
+export function simplePageOf(screen: ScreenId): SimplePage | null {
+  const { section } = navLocation(screen);
+  return SIMPLE_PAGES.has(section.id) && sectionScreen(section) === screen ? section.id as SimplePage : null;
+}
+/** The menu of the simple view: its four pages and Settings. */
+export const inSimpleMenu = (section: NavSection): boolean => SIMPLE_PAGES.has(section.id) || section.id === "settings";
+/** Where a screen lands when the reader switches to the simple view: the same section, or Overview without one. */
+export function simpleScreenOf(screen: ScreenId): ScreenId {
+  const { section } = navLocation(screen);
+  return inSimpleMenu(section) ? sectionScreen(section) : "overview";
+}
 /** One destination as the command palette lists it: section › tab › view. */
 export function screenLabel(screen: ScreenId, language: Language): string {
   const { section, tab, view } = navLocation(screen);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   CatalogProviderGroup,
   PlanCapacityResult,
@@ -29,9 +29,10 @@ const SETTINGS_TABS: Record<SettingsTab, { en: string; pl: string; titleEn: stri
   accounts: { en: "Accounts", pl: "Konta", titleEn: "Each account's plan and computer periods, price and calibration, promotions and window rhythm", titlePl: "Okresy planów i komputerów, cena i kalibracja, promocje i rytm okien każdego konta" },
   computers: { en: "Computers and data", pl: "Komputery i dane", titleEn: "Computers, application profiles and the subscriptions they feed; archive history and events", titlePl: "Komputery, profile aplikacji i abonamenty, które zasilają; historia archiwum i zdarzenia" },
   pricing: { en: "Price lists", pl: "Cenniki", titleEn: "Provider plans with their calibration, and model rate cards $/1M", titlePl: "Plany dostawców z kalibracją i cenniki modeli $/1M" },
+  application: { en: "Application", pl: "Aplikacja", titleEn: "Language, subscription panel, background work and data access", titlePl: "Język, panel subskrypcji, praca w tle i dostęp do danych" },
 };
 /** Three tabs without group labels (user decision 2026-10-08): one account is no longer spread over four tabs. */
-const SETTINGS_TAB_ORDER: SettingsTab[] = ["accounts", "computers", "pricing"];
+const SETTINGS_TAB_ORDER: SettingsTab[] = ["accounts", "computers", "pricing", "application"];
 export function settingsTabOptions(t: Translate) {
   return SETTINGS_TAB_ORDER.map((value) => ({ value, label: t(SETTINGS_TABS[value].en, SETTINGS_TABS[value].pl), title: t(SETTINGS_TABS[value].titleEn, SETTINGS_TABS[value].titlePl) }));
 }
@@ -60,7 +61,9 @@ function orderedGroups(catalog: PlansCatalog): CatalogProviderGroup[] {
 }
 /** Links that name an account land on that account in Accounts. */
 const ACCOUNT_AREAS = new Set<DataSettingsTarget["area"]>(["periods", "subscriptions", "cadence", "windows"]);
-export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMap<string, string> }) {
+export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMap<string, string>;
+  /** Settings of the application itself, held by App. */
+  application?: ReactNode }) {
   const { t } = useI18n();
   const [initial] = useState(() => settingsPlace(props.dataSettings?.area ?? peekSettingsTab() ?? "accounts"));
   const [tab, setTab] = useState<SettingsTab>(initial.tab);
@@ -94,10 +97,11 @@ export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMa
     else { setLocalTarget(undefined); goTo(settingsPlace(requested ?? "accounts")); }
   }, [props.dataSettings]);
   const accountTarget = localTarget && ACCOUNT_AREAS.has(localTarget.area) ? localTarget : undefined;
+  const catalogTab = tab === "accounts" || tab === "pricing";
   const pricingPlans = tab === "pricing" && pricingView === "plans";
   const pricingModels = tab === "pricing" && pricingView === "models";
-  // Each tab reads only its own data; Computers and data needs no catalog.
-  const catalogState = useAsync(async () => tab !== "computers" ? api.plansCatalog() : null, [tab === "computers"]);
+  // Each tab reads only its own data; Computers and data and Application need no catalog.
+  const catalogState = useAsync(async () => catalogTab ? api.plansCatalog() : null, [catalogTab]);
   // Each subscription's plan on the "As of" day comes from its account periods; only Accounts reads it.
   const plansState = useAsync(async () => tab === "accounts" ? api.plans(asOf) : null, [tab === "accounts", asOf]);
   const ratesState = useAsync(async () => pricingModels ? api.rateCards() : null, [pricingModels]);
@@ -142,7 +146,7 @@ export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMa
       data-screen="settings"
       data-settings-tab={tab}
     >
-      {localTarget && (tab !== "computers" || localTarget.area === "data") && <div className="capacity-history-info" role="status">
+      {localTarget && (catalogTab || tab === "computers" && localTarget.area === "data") && <div className="capacity-history-info" role="status">
         <span>{localTarget.account}{(localTarget.since || localTarget.until) && ` · ${localTarget.since ?? "—"} — ${localTarget.until ?? "—"} UTC`}{localTarget.issue ? ` · ${localTarget.issue}` : ""}</span>
         {props.returnFromSettings && <button type="button" onClick={props.returnFromSettings}>{t("Return to analysis and recalculate", "Wróć do analizy i przelicz")}</button>}
       </div>}
@@ -159,7 +163,7 @@ export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMa
           <Tabs variant="sections" value={tab} onChange={setTab} options={settingsTabOptions(t)} />
         </div>
         {/* The provider filter applies to Accounts and Price lists; Accounts shows its "As of" day beside the tables it changes. */}
-        {tab !== "computers" && <div
+        {catalogTab && <div
           style={{
             display: "flex",
             flexWrap: "wrap",
@@ -191,7 +195,7 @@ export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMa
           </label>}
         </div>}
       </div>
-      {tab !== "computers" && error && <ErrorState message={error} onRetry={catalogState.reload} />}
+      {catalogTab && error && <ErrorState message={error} onRetry={catalogState.reload} />}
       {/* The account card loads its own data; only the provider selector above waits for the catalog. */}
       {tab === "pricing" && loading && <LoadingCard label={t("Loading Plan catalog…", "Wczytuję katalog Planów…")} shape="table" />}
       {tab === "accounts" && <>
@@ -218,6 +222,7 @@ export function Settings(props: ScreenProps & { continuedCodexPlans?: ReadonlyMa
           { key: "setup", label: t("Advanced configuration", "Zaawansowana konfiguracja"),
             render: () => <Setup heading={t("Advanced source configuration", "Zaawansowana konfiguracja źródeł")} onDone={refreshApiData} /> },
         ]} />}
+      {tab === "application" && props.application}
       {tab === "pricing" && (
         <div className="ui-sheet settings-pricing">
           {/* One switcher (paper-atlas §7): the plans' table and catalog editor, then the models' rates. */}

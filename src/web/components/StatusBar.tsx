@@ -38,6 +38,8 @@ export type StatusBarProps = {
   compact?: boolean;
   background?: OnboardingState["background"];
   onOpenSettings: () => void;
+  /** Resumes background work; the bar offers it while that work is paused. */
+  onResumeBackground?: () => void;
   /** Selects a subscription (a package notice's "Open subscription"). */
   onOpenAccount?: (account: string) => void;
 };
@@ -381,6 +383,9 @@ export function StatusBar(props: StatusBarProps) {
           </div>
           {/* Not repeated when the line already leads with the notice. */}
           {line.title !== notices[0]?.head && flag}
+          {props.background?.paused && !props.background.pausing && props.onResumeBackground
+            && <span data-background-resume onClick={event => { event.preventDefault(); event.stopPropagation(); }}>
+              <GhostButton onClick={props.onResumeBackground}>{t("Resume", "Wznów")}</GhostButton></span>}
           <DetailsChevron />
         </div>
         <div role="progressbar" aria-label={line.title}

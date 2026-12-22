@@ -166,7 +166,7 @@ test("incomplete projection coverage is visible in the existing header tooltip w
   registerContextCompanion(base, new URL("http://test/api/summary"), async () => ({ usd: 2, context_preview_status: { ready: false, revision: 1, missing_groups: 0 } }));
   function Screen() {
     const state = useAsync(async () => base, []);
-    return <><AppHeader account="" accounts={[]} theme="light" onToggleTheme={()=>{}} onOpenPalette={()=>{}} goto={()=>{}} contextPreviewApplies />
+    return <><AppHeader account="" accounts={[]} theme="light" view="full" onView={()=>{}} onToggleTheme={()=>{}} onOpenPalette={()=>{}} goto={()=>{}} contextPreviewApplies />
       <span>{state.data?.usd}</span></>;
   }
   try {

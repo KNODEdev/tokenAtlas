@@ -383,7 +383,7 @@ function anchoredShape(window: RailWindow): RailWindow["shape"] {
     || Math.abs(Date.parse(window.resetIso ?? "") - Date.parse(window.startIso) - (window.windowHours ?? 0) * 3_600_000) > 120_000)) return shape;
   return [{ t: 0, pct: window.counterSegment?.startDrop?.after ?? 0 }, ...shape];
 }
-function ProbeShape({ window, color, active }: { window: RailWindow; color: string; active: boolean }) {
+export function ProbeShape({ window, color, active }: { window: RailWindow; color: string; active: boolean }) {
   const points = anchoredShape(window);
   const measured = points != null && points.length >= MIN_SHAPE_POINTS;
   const parts = measured ? activeCourses(points, window.activity, Date.parse(window.startIso ?? ""),

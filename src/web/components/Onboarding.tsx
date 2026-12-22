@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import type { OnboardingAccess, OnboardingPreferences, OnboardingState } from "../../shared/onboarding";
+import type { OnboardingAccess } from "../../shared/onboarding";
 import { useI18n } from "../lib/i18n";
-import { GhostButton, Facts, Fact, HelpDot } from "./ui";
+import { Facts, Fact, HelpDot } from "./ui";
 import "./Onboarding.css";
 
 export function WelcomePurpose() {
@@ -49,63 +48,4 @@ export function AccessSummary({ access, archive }: { access: OnboardingAccess; a
     <p>{t("Archive", "Archiwum")}: <span className="mono">{archive}</span></p>
     <p className="onboarding-fine">{t("Reading history, fetching cloud sessions and preparing reports are separate stages. Ready results appear as they are saved; missing history remains marked.", "Odczyt historii, pobieranie sesji z chmury i przygotowanie raportów to osobne etapy. Gotowe wyniki pojawią się po zapisie; braki historii pozostaną oznaczone.")}</p>
   </div>;
-}
-
-export function ExperienceControls({ state, busy, error, save, pause, tour, access }: {
-  state: OnboardingState; busy: boolean; error: string | null;
-  save: (preferences: Partial<OnboardingPreferences>) => void; pause: () => void; tour: () => void; access: () => void;
-}) {
-  const { t } = useI18n();
-  return <div className="experience-controls" data-tour="panels">
-    <div className="experience-group"><span>{t("View", "Widok")}</span><div className="ui-choice" role="group" aria-label={t("View", "Widok")}>
-      {(["basic", "full"] as const).map(value => <button key={value} type="button" disabled={busy}
-        aria-pressed={state.preferences.experience === value} onClick={() => save({ experience: value })}>{value === "basic" ? t("Basic", "Podstawowy") : t("Full", "Pełny")}</button>)}</div>
-    </div>
-    <div className="experience-group"><label htmlFor="subscription-panel-choice">{t("Subscriptions", "Subskrypcje")}</label>
-      <select id="subscription-panel-choice" className="ui-input" disabled={busy} value={state.preferences.subscriptionPanel}
-        onChange={event => save({ subscriptionPanel: event.target.value as OnboardingPreferences["subscriptionPanel"] })}>
-        <option value="auto">{t("Automatic", "Automatycznie")}</option><option value="compact">{t("Compact", "Kompaktowy")}</option>
-        <option value="full">{t("Full", "Pełny")}</option><option value="hidden">{t("Hidden", "Ukryty")}</option>
-      </select>
-    </div>
-    <div className="experience-background">{(state.background.pausing || state.background.paused) && <span role="status">{state.background.pausing ? t("Pausing after the current operation…", "Wstrzymuję po bieżącej operacji…")
-      : t("Background work paused", "Praca w tle wstrzymana")}</span>}
-      <GhostButton disabled={busy || state.background.pausing} onClick={pause}>{state.background.paused ? t("Resume", "Wznów") : t("Pause", "Wstrzymaj")}</GhostButton></div>
-    <GhostButton onClick={access}>{t("Data access", "Dostęp do danych")}</GhostButton>
-    <GhostButton onClick={tour} title={t("Help: an optional four-step overview tour", "Pomoc: dobrowolny przewodnik po pulpicie w czterech krokach")}>{t("Tour", "Przewodnik")}</GhostButton>
-    {error && <span className="experience-error" role="alert">{error}</span>}
-  </div>;
-}
-
-export function OverviewTour({ onClose, returnFocus }: { onClose: () => void; returnFocus: HTMLElement | null }) {
-  const { t } = useI18n(), [step, setStep] = useState(0);
-  const panel = useRef<HTMLElement>(null), [available, setAvailable] = useState(true);
-  const lessons = [
-    { target: "limits", title: t("Limits and reset", "Limity i reset"), body: t("Account readings show what remains and when a limit resets. A missing reading is never zero usage.", "Odczyty konta pokazują dostępny limit i reset. Brak odczytu nigdy nie oznacza zerowego zużycia.") },
-    { target: "usage", title: t("Usage over time", "Zużycie w czasie"), body: t("This chart uses saved usage for the selected scope. Incomplete sources can leave gaps.", "Wykres korzysta z zapisanego zużycia w wybranym zakresie. Niepełne źródła mogą zostawiać luki.") },
-    { target: "projects", title: t("Projects", "Projekty"), body: t("Projects use the same recorded history. API equivalent describes catalog valuation, not a payment.", "Projekty korzystają z tej samej zapisanej historii. Ekwiwalent API jest wyceną cennikową, nie płatnością.") },
-    { target: "panels", title: t("Your workspace", "Twój pulpit"), body: t("Choose Basic or Full and control the subscription panel here. Navigation collapses independently. All analyses remain accessible.", "Tutaj wybierzesz widok Podstawowy lub Pełny i panel subskrypcji. Menu zwija się osobno. Wszystkie analizy pozostają dostępne.") },
-  ];
-  const lesson = lessons[step]!;
-  useEffect(() => {
-    const target = document.querySelector<HTMLElement>(`[data-tour="${lesson.target}"]`);
-    setAvailable(!!target); target?.classList.add("onboarding-tour-target");
-    target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    panel.current?.focus();
-    return () => target?.classList.remove("onboarding-tour-target");
-  }, [lesson.target]);
-  useEffect(() => () => returnFocus?.focus(), [returnFocus]);
-  useEffect(() => {
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onClose]);
-  return <section ref={panel} tabIndex={-1} role="dialog" aria-modal="false" aria-labelledby="tour-title" aria-describedby="tour-body"
-    className="onboarding-tour ui-card" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
-    <span className="onboarding-fine">{step + 1} / {lessons.length}</span><h2 id="tour-title">{lesson.title}</h2><p id="tour-body">{lesson.body}</p>
-    {!available && <p className="onboarding-fine">{t("This section is not visible in the current view. You can continue or return to Overview.", "Ta sekcja nie jest widoczna w obecnym widoku. Możesz kontynuować albo wrócić do Przeglądu.")}</p>}
-    <div className="ui-toolbar"><GhostButton onClick={onClose}>{t("Skip", "Pomiń")}</GhostButton><span className="ui-spacer" />
-      <GhostButton disabled={step === 0} onClick={() => setStep(value => value - 1)}>{t("Back", "Wstecz")}</GhostButton>
-      <GhostButton emphasis onClick={() => step === lessons.length - 1 ? onClose() : setStep(value => value + 1)}>{step === lessons.length - 1 ? t("Done", "Gotowe") : t("Next", "Dalej")}</GhostButton></div>
-  </section>;
 }

@@ -38,6 +38,8 @@ import {
   screenTitle,
   screenAvailability,
   shouldReadWindowRail,
+  simplePageOf,
+  simpleScreenOf,
   type ScreenId,
   type ScreenProps,
   type Unit,
@@ -45,7 +47,7 @@ import {
 import { dayTime, duration } from "./lib/format";
 import { NAV_W, NAV_W_COLLAPSED, SUBS_RAIL_COMPACT_W, SUBS_RAIL_W, WINDOW_RAIL_W, resolveRailMode, useBreakpoint, useRailMode, useRailPreference, useWindowRailRoom } from "./lib/useBreakpoint";
 import { AppHeader } from "./components/AppHeader";
-import { contextPreviewAppliesTo, useContextPreview } from "./lib/context-premium";
+import { contextPreviewAppliesTo, setContextPreview, useContextPreview } from "./lib/context-premium";
 import { Sidebar } from "./components/Sidebar";
 import { navStatus } from "./lib/nav-status";
 import { initialUrlState, useUrlState, type UrlState } from "./lib/url-state";
@@ -83,15 +85,17 @@ import { WindowCompare } from "./screens/deferred";
 import { AllAggregate } from "./screens/deferred";
 import { Projects } from "./screens/deferred";
 import { UsageActivity, Value } from "./screens/deferred";
+import { SimpleOverview, SimpleProjects, SimpleUsage, SimpleValue } from "./screens/deferred";
 import { ContextBar, PageTabs } from "./components/PageNavigation";
 import { OnboardingGate } from "./components/OnboardingGate";
-import { AccessChoices, ExperienceControls, OverviewTour } from "./components/Onboarding";
-import { BasicOverview } from "./screens/BasicOverview";
+import { AccessChoices } from "./components/Onboarding";
+import { ApplicationSettings } from "./components/ApplicationSettings";
+import type { ViewMode } from "./components/ViewSwitch";
 import { MetricReportHistoryEntry, metricReportScopes } from "./components/MetricReports";
-import { useRollingOverviewRange } from "./lib/use-rolling-overview-range";
+import { simpleAccount, simpleCards } from "./lib/simple-view";
+import { privacyEnabled } from "./lib/privacy";
 import { onboardingApi, readNavCollapsed, saveNavCollapsed, selectedRailMode } from "./lib/onboarding";
 import type { OnboardingAccess, OnboardingPreferences, OnboardingState } from "../shared/onboarding";
-import { trafficRangeOf } from "./lib/codex-window-stats";
 import { useI18n } from "./lib/i18n";
 import { readRefreshDecision, type ReadRefreshCheck } from "../shared/read-refresh";
 const THEME_KEY = "tokenatlas.theme";
@@ -189,11 +193,13 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   const [preferenceBusy, setPreferenceBusy] = useState(false);
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
   const preferenceBusyRef = useRef(false);
-  const [tour, setTour] = useState(false);
-  const tourOpener = useRef<HTMLElement | null>(null);
   const [accessOpen, setAccessOpen] = useState(false);
   const [accessDraft, setAccessDraft] = useState<OnboardingAccess>(initialOnboarding.access);
   const accessOpener = useRef<HTMLElement | null>(null);
+  const openAccess = () => {
+    accessOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setAccessDraft(onboarding.access); setAccessOpen(true);
+  };
   const updateOnboarding = useCallback(async (write: () => Promise<OnboardingState>) => {
     if (preferenceBusyRef.current) return;
     preferenceBusyRef.current = true; setPreferenceBusy(true); setPreferenceError(null);
@@ -221,7 +227,8 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   useEffect(() => saveNavCollapsed(collapsed), [collapsed]);
   const [palette, setPalette] = useState(false);
   const [drawerCycle, setDrawerCycle] = useState<number | null>(null);
-  const [requestedAccount, setAccount] = useState(() => initialUrlState().account ?? "codex1");
+  // Null until the reader picks one: the simple Overview then opens on the most urgent subscription.
+  const [requestedAccount, setAccount] = useState<string | null>(() => initialUrlState().account);
   const [dataSettings, setDataSettings] = useState<DataSettingsTarget | null>(null);
   const [eventsTarget, setEventsTarget] = useState<EventsTarget | null>(null);
   const [periodsOpen, setPeriodsOpen] = useState(false);
@@ -255,7 +262,22 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   const [railPreference, setRailPreference] = useRailPreference();
   const visibility = useSubscriptionVisibility();
   const railMode = selectedRailMode(onboarding.preferences.subscriptionPanel, resolveRailMode(viewportRailMode, railPreference));
-  const basicOverview = onboarding.preferences.experience === "basic" && screen === "overview";
+  // The simple view has four pages and Settings; any other screen (a link, the palette) shows the advanced view for this visit.
+  const [visitView, setVisitView] = useState<ViewMode | null>(null);
+  const advancedOnly = simplePageOf(screen) === null && screen !== "settings";
+  useEffect(() => { if (advancedOnly) setVisitView("full"); }, [advancedOnly]);
+  const view: ViewMode = advancedOnly ? "full" : visitView ?? onboarding.preferences.experience;
+  const simple = view === "basic";
+  const simplePage = simple ? simplePageOf(screen) : null;
+  const [simpleRange, setSimpleRange] = useState<"7" | "30">("30");
+  const chooseView = (next: ViewMode) => {
+    setVisitView(next);
+    if (next === "full" && requestedAccount === null) setAccount(account);
+    // The price preview has no switch in the simple view, so it never stays on there unseen.
+    if (next === "basic") { setScreen(simpleScreenOf(screen)); setContextPreview(false); }
+    // Privacy mode saves nothing; the choice then holds for this visit.
+    if (!privacyEnabled() && next !== onboarding.preferences.experience) savePreferences({ experience: next });
+  };
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     try {
@@ -280,7 +302,7 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   }, []);
   const accountsState = useAsync(() => api.accounts(), []);
   const projectsState = useAsync(() => api.projects(), []);
-  const rosterWindowMinutes = windowSelections.get(ALL_ACCOUNT) ?? 10080;
+  const rosterWindowMinutes = simple ? 10080 : windowSelections.get(ALL_ACCOUNT) ?? 10080;
   const rosterState = useAsync(() => api.roster({ window: rosterWindowMinutes }), [rosterWindowMinutes], true);
   const contextPreview = useContextPreview();
   const rosterCards = useMemo(() => {
@@ -295,18 +317,20 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   const activeRosterCards = useMemo(() => rosterCards.filter((c) => c.active), [rosterCards]);
   const accountsList = accountsState.data?.subscriptions ?? [];
   const rosterIds = useMemo(() => new Set(rosterState.data?.accounts.map(entry => entry.id) ?? []), [rosterState.data]);
-  const account = selectedAccountId(requestedAccount, preferredAccountOrder(accountsList, rosterIds));
+  const selectedAccount = selectedAccountId(requestedAccount ?? "codex1", preferredAccountOrder(accountsList, rosterIds));
+  const simpleRoster = simpleCards(rosterCards, visibility.visible);
+  // The simple Overview reads one subscription; the selection itself ("All" included) stays as it was for the advanced view.
+  const account = simplePage === "overview" ? simpleAccount(requestedAccount === null ? "" : selectedAccount, simpleRoster) : selectedAccount;
   const applyUrl = useCallback((url: UrlState) => {
     if (url.screen) setScreen(url.screen);
     if (url.account) setAccount(url.account);
   }, []);
-  useUrlState(screen, account, applyUrl);
+  useUrlState(screen, requestedAccount === null ? account : selectedAccount, applyUrl);
   const isAll = account === ALL_ACCOUNT;
-  const rollingBasicRange = useRollingOverviewRange(basicOverview && isAll, rosterWindowMinutes);
   const activeRosterAccount = rosterState.data?.accounts.find((entry) => entry.id === account) ?? null;
   const headline = activeRosterAccount?.live;
   const headlineWindowMinutes = headline?.window_minutes ?? rosterWindowMinutes;
-  const accountWindowMinutes = windowSelections.get(account) ?? headlineWindowMinutes;
+  const accountWindowMinutes = simplePage === "overview" ? headlineWindowMinutes : windowSelections.get(account) ?? headlineWindowMinutes;
   const selectWindowMinutes = (value: string) => {
     setWindowSelections(previous => new Map(previous).set(account, Number(value)));
   };
@@ -500,8 +524,8 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   const isMobile = bp === "mobile";
   const bootstrapping = rosterState.loading && !rosterState.data;
   const accountFree = ACCOUNT_FREE_SCREENS.has(screen);
-  const showRail = !accountFree && railMode !== "none" && (rosterCards.length > 0 || bootstrapping);
-  const showRailHandle = !isMobile && !accountFree && onboarding.preferences.subscriptionPanel === "hidden"
+  const showRail = !simple && !accountFree && railMode !== "none" && (rosterCards.length > 0 || bootstrapping);
+  const showRailHandle = !simple && !isMobile && !accountFree && onboarding.preferences.subscriptionPanel === "hidden"
     && (rosterCards.length > 0 || bootstrapping);
   const compactRail = railMode === "compact";
   const subsWidth = showRail ? (compactRail ? SUBS_RAIL_COMPACT_W : SUBS_RAIL_W) : showRailHandle ? SUBS_HANDLE_W : 0;
@@ -509,21 +533,10 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
   const roomWithNavShut = useWindowRailRoom(NAV_W_COLLAPSED, subsWidth);
   const windowRailRead = shouldReadWindowRail(screen);
   const hasWindows =
-    windowRailRead && !basicOverview && !accountFree && !isAll && (railWindows.length > 0 || seriesless || model != null || bootstrapping);
+    windowRailRead && !simple && !accountFree && !isAll && (railWindows.length > 0 || seriesless || model != null || bootstrapping);
   const railCollapsed = collapsed;
   // The status bar is permanent, so the content never shifts when work starts or ends.
-  const controlsRef = useRef<HTMLDivElement>(null);
-  const [controlsHeight, setControlsHeight] = useState(0);
-  useEffect(() => {
-    const node = controlsRef.current;
-    if (!node) return;
-    const measure = () => setControlsHeight(node.offsetHeight ?? 0);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure); observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  const shellHeaderHeight = HEADER_H + SYNC_ACTIVITY_HEIGHT + controlsHeight;
+  const shellHeaderHeight = HEADER_H + SYNC_ACTIVITY_HEIGHT;
   // The page tabs pin right under the sticky screen head, whose height follows its wrapping controls.
   const screenHeadRef = useRef<HTMLDivElement>(null);
   const [screenHeadHeight, setScreenHeadHeight] = useState(0);
@@ -535,7 +548,8 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
     const observer = new ResizeObserver(() => setScreenHeadHeight(head.offsetHeight));
     observer.observe(head);
     return () => observer.disconnect();
-  }, []);
+    // A simple page renders its own head, so this one mounts again with the advanced view.
+  }, [simplePage === null]);
   const navWidth = isMobile ? 0 : railCollapsed ? NAV_W_COLLAPSED : NAV_W;
   const windowRailRoom = railCollapsed ? roomWithNavShut : roomWithNavOpen;
   const showWindowRail = !isMobile && windowRailRoom && hasWindows;
@@ -616,6 +630,12 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
       }
     : null;
   const current = model?.current ?? null;
+  const windowsLoading = !accountReady || (seriesless ? windowsState.loading && !windowsState.data : seriesState.loading && !scopedSeries);
+  const simpleShell = { title: screenTitle(screen, language), top: shellHeaderHeight, onMore: () => {
+    // The subscription on screen, also when the page chose it, is the one the reader wants to see more of.
+    if (simplePage === "overview") setAccount(account);
+    chooseView("full");
+  } };
   const valueScreen = navLocation(screen).section.id === "value";
   const section = navLocation(screen).section.id;
   const projectUnused = screen === "overview" || screen === "speed" || valueScreen;
@@ -641,7 +661,7 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
     }}>{t("Compare windows", "Porównaj okna")}</GhostButton>
   ) : undefined;
   const sub = (() => {
-    if (screen === "settings") return t("Accounts, computers and data, price lists", "Konta, komputery i dane, cenniki");
+    if (screen === "settings") return t("Accounts, computers and data, price lists, application", "Konta, komputery i dane, cenniki, aplikacja");
     if (screen === "usage") return t("All sources · historical subscriptions, accounts and models · UTC dates", "Wszystkie źródła · historyczne subskrypcje, konta i modele · daty UTC");
     if (screen === "capacity") return t("Per-1% conversions, estimated full allowance and deviation from comparable cycles", "Przeliczniki 1%, szacowana pełna pojemność i odchylenie od porównywalnych cykli");
     if (screen === "value-summary") return t("What one weekly allowance buys, month by month", "Co kupuje jeden limit tygodniowy, miesiąc po miesiącu");
@@ -735,6 +755,7 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
       collapsed={isMobile ? false : railCollapsed}
       onToggleCollapse={() => (isMobile ? setMobileNav(false) : setCollapsed((c) => !c))}
       headerHeight={0}
+      simple={simple}
       status={{
         cycleBadge: (chosen ?? current)?.label,
         cycleCount: isAll ? undefined : model?.cycles.length,
@@ -760,23 +781,21 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
         onMobileNav={isMobile ? () => setMobileNav(true) : undefined}
         compact={isMobile}
         onHelp={isMobile ? undefined : () => setTourReplay(count => count + 1)}
+        view={view}
+        onView={chooseView}
       />
       {!isMobile && <GuidedTour replay={tourReplay} onOpenUsage={() => goto("usage")} />}
       <StatusBar sync={sync} syncUnavailable={syncUnavailable} syncObservedAt={syncObservedAt} rebuild={rebuild} background={onboarding.background}
         waitingForSubscriptions={bootstrapping} stickyTop={HEADER_H} compact={isMobile} onOpenSettings={() => goto("settings")}
+        onResumeBackground={() => void updateOnboarding(() => onboardingApi.background(false))}
         onOpenAccount={id => { setAccount(accountsList.find(entry => entry.id.toLowerCase() === id)?.id ?? id); goto("overview"); }} />
-      <div ref={controlsRef} style={{ position: "sticky", top: HEADER_H + SYNC_ACTIVITY_HEIGHT, zIndex: "calc(var(--z-header) - 2)" }}>
-        <ExperienceControls state={onboarding} busy={preferenceBusy} error={preferenceError} save={savePreferences}
-          pause={() => void updateOnboarding(() => onboardingApi.background(!onboarding.background.paused))}
-          tour={() => { tourOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setTour(true); }}
-          access={() => { accessOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setAccessDraft(onboarding.access); setAccessOpen(true); }} />
-      </div>
-      {tour && <OverviewTour returnFocus={tourOpener.current} onClose={() => { setTour(false); savePreferences({ tourCompleted: true }); }} />}
+      {preferenceError && !accessOpen && screen !== "settings" && <p role="alert" className="ui-alert shell-alert">
+        {t("The setting was not saved: {0}", `Ustawienie nie zostało zapisane: ${preferenceError}`, [preferenceError])}</p>}
       {accessOpen && <AccountPeriodDrawer title={t("Data access", "Dostęp do danych")}
         subtitle={t("Changes apply to future work; saved history stays available", "Zmiany dotyczą przyszłej pracy; zapisana historia pozostaje dostępna")}
         busy={preferenceBusy} returnFocus={accessOpener.current} onClose={() => setAccessOpen(false)} className="ui-detail-drawer">
         <AccessChoices access={accessDraft} onChange={setAccessDraft} disabled={preferenceBusy} />
-        {preferenceError && <p role="alert" className="experience-error">{preferenceError}</p>}
+        {preferenceError && <p role="alert" className="ui-alert">{preferenceError}</p>}
         <div className="ui-toolbar"><GhostButton disabled={preferenceBusy} onClick={() => setAccessOpen(false)}>{t("Cancel", "Anuluj")}</GhostButton>
           <GhostButton emphasis disabled={preferenceBusy} onClick={() => void updateOnboarding(async () => {
             const next = await onboardingApi.confirm(accessDraft); setAccessOpen(false); return next;
@@ -824,7 +843,18 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
         )}
       <main style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface)",
         "--report-sticky-top": `${shellHeaderHeight + screenHeadHeight + pageTabsHeight}px` } as CSSProperties}>
-        <div className="screen-head" ref={screenHeadRef} style={{ top: shellHeaderHeight }}>
+        {simplePage && <LoadingScope.Provider value={`simple:${simplePage}:${account}`}>
+          {simplePage === "overview" && <SimpleOverview shell={simpleShell} cards={simpleRoster} account={account} windows={railWindows} windowHours={accountWindowMinutes / 60}
+            activeKey={railActiveKey} loading={{ cards: bootstrapping || syncBusy, windows: windowsLoading }}
+            error={[rosterState, accountsState, seriesState, windowsState].map(state => state.error && browserSafeDiagnostic(state.error)).find(Boolean) || null}
+            onRetry={() => { for (const state of [rosterState, accountsState, seriesState, windowsState]) if (state.error) state.reload(); }}
+            onSelect={setAccount} onWindow={selectRailWindow} onCurrent={() => { setSelectedIndex(null); setSelectedRailKey(null); }}
+            onHistory={() => { setAccount(account); openView("history"); }} onSources={() => openView("sources")} onAccess={openAccess} />}
+          {simplePage === "value" && <SimpleValue shell={simpleShell} dataRevision={sync?.revisions?.data ?? undefined} />}
+          {simplePage === "usage" && <SimpleUsage shell={simpleShell} range={simpleRange} onRange={setSimpleRange} />}
+          {simplePage === "projects" && <SimpleProjects shell={simpleShell} range={simpleRange} onRange={setSimpleRange} />}
+        </LoadingScope.Provider>}
+        {!simplePage && <><div className="screen-head" ref={screenHeadRef} style={{ top: shellHeaderHeight }}>
           <div className="screen-head-title">
             <h1>{screenTitle(screen, language)}</h1>
             {sub && <div className="mono">{sub}</div>}
@@ -946,23 +976,11 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
           <ContextBar parts={scopeParts} help={scopeHelp} actions={compareWindows} />
           <LoadingScope.Provider value={`${account}:${accountWindowMinutes}:${screen}:${project}`}>
           <AnalysisActivity unavailable={rebuild.unavailable}
-            preparing={!basicOverview && !seriesState.error && !accountsState.error && !rosterState.error && (!screenProps || awaitingCapabilities)}
+            preparing={!seriesState.error && !accountsState.error && !rosterState.error && (!screenProps || awaitingCapabilities)}
             preparingLabel={!accountsState.data ? t("Loading the account list", "Wczytywanie listy kont")
               : !accountReady || awaitingCapabilities ? t("Loading subscription details", "Wczytywanie danych subskrypcji")
               : t("Loading subscription history and charts", "Wczytywanie historii i wykresów subskrypcji")} />
-          {basicOverview && <BasicOverview account={account} cards={rosterCards} busy={syncBusy || bootstrapping}
-            paused={onboarding.background.paused || onboarding.background.pausing} onCapacity={() => goto("capacity")} onSpeed={() => goto("speed")}
-            cycle={chosen && !chosen.isActive ? chosen : null} window={selectedRailWindow}
-            range={isAll ? rollingBasicRange
-              : selectedRailWindow?.startIso && selectedRailWindow.resetIso ? { from: selectedRailWindow.startIso, until: selectedRailWindow.resetIso }
-              : (chosen ?? current) ? trafficRangeOf((chosen ?? current)!)
-              : railWindows.find(window => window.isCurrent && window.startIso && window.resetIso) ? {
-                from: railWindows.find(window => window.isCurrent && window.startIso && window.resetIso)!.startIso!,
-                until: railWindows.find(window => window.isCurrent && window.startIso && window.resetIso)!.resetIso!,
-              } : null}
-            onSources={() => { accessOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; setAccessDraft(onboarding.access); setAccessOpen(true); }}
-            onProjects={() => openView("projects")} onUsage={() => goto("usage")} onFull={() => savePreferences({ experience: "full" })} />}
-          {screenProps && !basicOverview && screen === "overview" && isMobile && !showRail && rosterCards.length > 0 && (
+          {screenProps && screen === "overview" && isMobile && !showRail && rosterCards.length > 0 && (
             <SubscriptionCards
               cards={activeRosterCards}
               selected={account}
@@ -970,10 +988,10 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
               columns={isMobile ? 1 : 2}
             />
           )}
-          {screenProps && !basicOverview && screen === "overview" && isAll && (
+          {screenProps && screen === "overview" && isAll && (
             <Portfolio cards={activeRosterCards} onSelect={setAccount} windowMinutes={accountWindowMinutes} />
           )}
-          {screenProps && !basicOverview && screen === "overview" && !isAll && !overviewWindowStatus && railWindows.length > 0 && (
+          {screenProps && screen === "overview" && !isAll && !overviewWindowStatus && railWindows.length > 0 && (
             <WindowInsightCard
               windows={railWindows}
               account={account}
@@ -981,7 +999,7 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
               selectedEndIso={selectedInsightEndIso}
             />
           )}
-          {screenProps && !basicOverview && screen === "overview" && isGemini && screenProps.card && (
+          {screenProps && screen === "overview" && isGemini && screenProps.card && (
             <GeminiOverview
               projectWindow={selectedRailWindow ?? railWindows.find(window => window.isCurrent)}
               card={screenProps.card}
@@ -990,13 +1008,13 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
               capabilities={screenProps.capabilities}
             />
           )}
-          {screenProps && !basicOverview && screen === "overview" && isGrok && screenProps.card && (
+          {screenProps && screen === "overview" && isGrok && screenProps.card && (
             <GrokOverview card={screenProps.card} capabilities={screenProps.capabilities} projectWindow={selectedRailWindow ?? railWindows.find(window => window.isCurrent)} />
           )}
-          {screenProps && !basicOverview && screen === "overview" && isGlm && screenProps.card && (
+          {screenProps && screen === "overview" && isGlm && screenProps.card && (
             <GlmOverview card={screenProps.card} capabilities={screenProps.capabilities} projectWindow={selectedRailWindow ?? railWindows.find(window => window.isCurrent)} />
           )}
-          {screenProps && !basicOverview && screen === "overview" && !isAll && !isGemini && !isGrok && !isGlm && (
+          {screenProps && screen === "overview" && !isAll && !isGemini && !isGrok && !isGlm && (
             isClaude ? <ClaudeOverview capabilities={screenProps.capabilities} account={account} bounds={vendorOverviewBounds}
               windows={railWindows} selectedKey={selectedInsightKey} selectedEndIso={selectedInsightEndIso} onFullHistory={() => goto("history")} onOpenUsage={() => goto("usage")} /> : <Overview {...screenProps} />
           )}
@@ -1075,9 +1093,11 @@ function Application({ initialOnboarding }: { initialOnboarding: OnboardingState
           {screenProps && screen === "usage" && <Usage />}
           {screenProps && screen === "projects" && <Projects {...screenProps} cards={rosterCards} />}
           {screenProps && (screen === "sources" || screen === "data-problems" || screen === "data-operations") && <Sources {...screenProps} view={screen} />}
-          {screenProps && screen === "settings" && <Settings {...screenProps} continuedCodexPlans={continuedCodexPlans} />}
+          {screenProps && screen === "settings" && <Settings {...screenProps} continuedCodexPlans={continuedCodexPlans}
+            application={<ApplicationSettings state={onboarding} busy={preferenceBusy} error={preferenceError} save={savePreferences} access={openAccess}
+              pause={() => void updateOnboarding(() => onboardingApi.background(!onboarding.background.paused))} />} />}
           </LoadingScope.Provider>
-        </div>
+        </div></>}
       </main>
       </div>
       </div>

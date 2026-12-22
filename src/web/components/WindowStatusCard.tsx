@@ -134,6 +134,8 @@ export function WindowChart({ startMs, spanMs, endMs, active, insight, reading, 
     const c = controlRef.current?.offsetWidth ?? 0; if (c !== controlWidth) setControlWidth(c);
   });
   const options = units?.options ?? CHART_UNITS;
+  // A single unit (the simple view's "%") needs no switch.
+  const switchable = units != null && options.length > 1;
   const mode: ChartUnit = units && options.includes(unit) ? unit : "pct";
   const X1 = W - RIGHT_GUTTER;
   const x = (t: number) => X0 + (Math.max(0, Math.min(100, t)) / 100) * (X1 - X0);
@@ -220,8 +222,8 @@ export function WindowChart({ startMs, spanMs, endMs, active, insight, reading, 
   return (
     <ChartExport title={t("Window course", "Przebieg okna")}><div ref={ref} style={{ minWidth: 0, overflow: "hidden" }}>
       {/* The unit switch sits at the "now" line, on whichever side has room. */}
-      {(units || control) && <div style={{ display: "flex", alignItems: "flex-end", marginBottom: "var(--s-2)" }}>
-        <div style={{ flex: "1 1 auto", minWidth: 0, paddingLeft: tabsLeft }}>{units && <div ref={tabsRef} style={{ display: "inline-block" }}><Tabs value={mode} onChange={(next) => { setUnit(next); writeChartUnit(next); }} options={[
+      {(switchable || control) && <div style={{ display: "flex", alignItems: "flex-end", marginBottom: "var(--s-2)" }}>
+        <div style={{ flex: "1 1 auto", minWidth: 0, paddingLeft: tabsLeft }}>{switchable && <div ref={tabsRef} style={{ display: "inline-block" }}><Tabs value={mode} onChange={(next) => { setUnit(next); writeChartUnit(next); }} options={[
           { value: "pct" as const, label: "%", title: t("The vendor's meter", "Licznik dostawcy") },
           { value: "tokens" as const, label: t("tokens", "tokeny"), title: t("Counted tokens from this machine set's logs", "Policzone tokeny z logów tego zestawu maszyn") },
           { value: "usd" as const, label: "$", title: t("API-eq value of the counted calls, from local logs", "Wartość API-eq policzonych wywołań, z lokalnych logów") },

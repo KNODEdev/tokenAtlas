@@ -16,7 +16,7 @@ test("context preview includes the stored-window history; partially covered scre
 
 test("the header marks unsupported screens only while the preview is on", () => {
   setLanguage("en");
-  const render = (applies: boolean) => renderToStaticMarkup(<AppHeader account="" accounts={[]} theme="light"
+  const render = (applies: boolean) => renderToStaticMarkup(<AppHeader account="" accounts={[]} theme="light" view="full" onView={() => {}}
     onToggleTheme={() => {}} onOpenPalette={() => {}} goto={() => {}} contextPreviewApplies={applies} />);
   try {
     setContextPreview(false);

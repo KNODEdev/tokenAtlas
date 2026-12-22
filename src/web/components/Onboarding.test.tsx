@@ -1,24 +1,41 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { expect, spyOn, test } from "bun:test";
 import type { OnboardingState } from "../../shared/onboarding";
 import { onboardingApi } from "../lib/onboarding";
 import { api } from "../lib/api";
 import { findByAttribute, findByText, flushUntil, installTestDom, invoke } from "../lib/test-dom-harness";
-import { ExperienceControls, OverviewTour } from "./Onboarding";
+import { ApplicationSettings } from "./ApplicationSettings";
+import { ViewSwitch } from "./ViewSwitch";
 import { OnboardingGate } from "./OnboardingGate";
 import { FirstRun } from "../screens/FirstRun";
 import type { SetupState } from "../lib/api";
 const state: OnboardingState = { version: 1, required: false, legacy: true, confirmedAt: null,
   access: { localHistory: true, accountLimits: true, cloudHistory: false, prices: true },
   preferences: { experience: "full", subscriptionPanel: "hidden", tourCompleted: false }, background: { paused: true, pausing: false } };
-test("controls keep saved Full mode, hidden-panel preference and true paused state", () => {
-  const html = renderToStaticMarkup(<ExperienceControls state={state} busy={false} error={null} save={() => {}} pause={() => {}} tour={() => {}} access={() => {}} />);
-  expect(html).not.toContain("Show subscriptions"); expect(html).toContain('value="hidden" selected'); expect(html).toContain("Background work paused"); expect(html).toContain("Resume");
-  expect(html).toContain('aria-pressed="true">Full');
-  const pending = renderToStaticMarkup(<ExperienceControls state={{ ...state, background: { paused: true, pausing: true } }} busy={false} error={null} save={() => {}} pause={() => {}} tour={() => {}} access={() => {}} />);
-  expect(pending).toContain("Pausing after the current operation");
+test("the header switch fills the current view and reports only a change", async () => {
+  const dom = installTestDom(), root = createRoot(dom.host as unknown as HTMLElement), chosen: string[] = [];
+  try {
+    await act(async () => root.render(<ViewSwitch view="basic" onView={view => chosen.push(view)} />));
+    expect(findByText(dom.host, "BUTTON", "Simple")!.getAttribute("aria-pressed")).toBe("true");
+    expect(findByText(dom.host, "BUTTON", "Advanced")!.getAttribute("aria-pressed")).toBe("false");
+    await invoke(findByText(dom.host, "BUTTON", "Simple")!, "onClick"); expect(chosen).toEqual([]);
+    await invoke(findByText(dom.host, "BUTTON", "Advanced")!, "onClick"); expect(chosen).toEqual(["full"]);
+  } finally { await act(async () => root.unmount()); dom.restore(); }
+});
+test("Settings › Application holds the panel, background work and data access of the former strip", async () => {
+  const dom = installTestDom(), root = createRoot(dom.host as unknown as HTMLElement), calls: string[] = [];
+  const render = (background: OnboardingState["background"]) => act(async () => root.render(<ApplicationSettings state={{ ...state, background }} busy={false} error={null}
+    save={preferences => calls.push(JSON.stringify(preferences))} pause={() => calls.push("pause")} access={() => calls.push("access")} />));
+  try {
+    await render({ paused: true, pausing: false });
+    expect(findByAttribute(dom.host, "aria-label", "Subscription panel")!.textContent).toContain("Hidden");
+    await invoke(findByText(dom.host, "BUTTON", "Resume")!, "onClick");
+    await invoke(findByText(dom.host, "BUTTON", "Change")!, "onClick");
+    expect(calls).toEqual(["pause", "access"]);
+    await render({ paused: false, pausing: false }); expect(findByText(dom.host, "BUTTON", "Pause")).toBeTruthy();
+    await render({ paused: true, pausing: true }); expect(dom.host.textContent).toContain("Pausing after the current operation");
+  } finally { await act(async () => root.unmount()); dom.restore(); }
 });
 test("unknown and failed access never mount the analytical app", async () => {
   const dom = installTestDom(), root = createRoot(dom.host as unknown as HTMLElement);
@@ -37,21 +54,6 @@ test("unknown and failed access never mount the analytical app", async () => {
     expect(dom.host.textContent).toContain("Analyses");
   } finally { await act(async () => root.unmount()); read.mockRestore(); setup.mockRestore(); dom.restore(); }
 });
-test("the optional tour has four steps, back, skip, Escape and restores focus", async () => {
-  const dom = installTestDom(), root = createRoot(dom.host as unknown as HTMLElement);
-  let closed = 0, focused = 0;
-  try {
-    await act(async () => root.render(<OverviewTour onClose={() => closed++} returnFocus={{ focus: () => { focused++; } } as HTMLElement} />));
-    expect(dom.host.textContent).toContain("1 / 4"); expect(dom.host.textContent).toContain("not visible");
-    await invoke(findByText(dom.host, "BUTTON", "Next")!, "onClick"); expect(dom.host.textContent).toContain("2 / 4");
-    await invoke(findByText(dom.host, "BUTTON", "Back")!, "onClick"); expect(dom.host.textContent).toContain("1 / 4");
-    await invoke(findByText(dom.host, "BUTTON", "Skip")!, "onClick"); expect(closed).toBe(1);
-    await invoke(findByAttribute(dom.host, "role", "dialog")!, "onKeyDown", { key: "Escape", stopPropagation() {} });
-    expect(closed).toBe(2);
-    await act(async () => root.unmount()); expect(focused).toBe(1);
-  } finally { await act(async () => root.unmount()); dom.restore(); }
-});
-
 test("first start writes nothing before confirmation and retries folder or consent errors in order", async () => {
   const dom = installTestDom(), root = createRoot(dom.host as unknown as HTMLElement), events: string[] = [];
   const setupState: SetupState = { configured: false, reason: null, machine: "fixture", login: "fixture", profile: "fixture",

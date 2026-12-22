@@ -1,7 +1,7 @@
 import type { DataSettingsTarget } from "./data-settings";
 
-/** The three Settings tabs (user decision 2026-10-08): accounts, computers and data, price lists. */
-export type SettingsTab = "accounts" | "computers" | "pricing";
+/** The Settings tabs: accounts, computers and data, price lists (user decision 2026-10-08) and the application itself (2026-12-22). */
+export type SettingsTab = "accounts" | "computers" | "pricing" | "application";
 /**
  * What another screen may ask for: a tab, or one of the areas the seven earlier tabs were named after. Each
  * area still names a place: the tab, the open account section or the price-list view it now lives in.
@@ -21,6 +21,7 @@ export interface SettingsPlace {
 export function settingsPlace(request: SettingsRequest): SettingsPlace {
   switch (request) {
     case "accounts": return { tab: "accounts" };
+    case "application": return { tab: "application" };
     case "periods": return { tab: "accounts", sections: ["subscription"] };
     // The old Subscriptions tab held the price table and the promotions editor of the linked subscription.
     case "subscriptions": return { tab: "accounts", sections: ["price", "promotions"] };

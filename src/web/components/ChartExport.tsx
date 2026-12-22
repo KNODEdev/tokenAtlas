@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useI18n } from "../lib/i18n";
 import { copyCardImage, downloadImage, renderCardWebp } from "./card-png";
 
@@ -41,12 +41,16 @@ export function ChartExportControls({ targetRef, title, fileName = "tokenatlas-c
   </span>;
 }
 
+/** False around the simple view's pages: their charts are the advanced view's, without the image buttons. */
+export const ChartExportOffered = createContext(true);
+
 /** Export the displayed chart and its legend; controls stay outside the captured node. */
 export function ChartExport({ children, title, available = true }: { children: ReactNode; title: string; available?: boolean }) {
   const node = useRef<HTMLDivElement>(null);
+  const offered = useContext(ChartExportOffered);
   return <div style={{ minWidth: 0 }} data-chart-export="">
     <div ref={node} style={{ display: "flow-root", minWidth: 0 }}>{children}</div>
-    {available && <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--s-2)" }}>
+    {available && offered && <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--s-2)" }}>
       <ChartExportControls targetRef={node} title={title} />
     </div>}
   </div>;

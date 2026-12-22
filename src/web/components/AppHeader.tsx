@@ -4,6 +4,7 @@ import type { ScreenId } from "../lib/screens";
 import { isLanguage, LANGUAGE_OPTIONS, useI18n } from "../lib/i18n";
 import { Brand } from "./Sidebar";
 import { Selector } from "./ui";
+import { ViewSwitch, type ViewMode } from "./ViewSwitch";
 import "./AppHeader.css";
 import { setPrivacyEnabled, usePrivacy } from "../lib/privacy";
 import { subscriptionPlan } from "../lib/subscription-plan";
@@ -26,6 +27,8 @@ export function AppHeader({
   activity,
   contextPreviewApplies = false,
   onHelp,
+  view,
+  onView,
 }: {
   account: string;
   accounts: ApiAccount[];
@@ -39,6 +42,9 @@ export function AppHeader({
   contextPreviewApplies?: boolean;
   /** Replays the guided tour (TALK-001 D10). */
   onHelp?: () => void;
+  /** Simple keeps search, the view, privacy, help and theme; language and links move to Settings (approved 2026-12-22). */
+  view: ViewMode;
+  onView: (view: ViewMode) => void;
 }) {
   const { language, setLanguage, t } = useI18n();
   const hidden = usePrivacy();
@@ -80,7 +86,8 @@ return (
         )}
       </button>
       {activity}
-      <button type="button" role="switch" className="shell-context" aria-checked={contextPreview} data-on={contextPreview ? "" : undefined}
+      <ViewSwitch view={view} onView={onView} compact={compact} />
+      {view === "full" && <button type="button" role="switch" className="shell-context" aria-checked={contextPreview} data-on={contextPreview ? "" : undefined}
         data-unsupported={contextPreview && (!contextPreviewApplies || contextCoverage !== null) ? "" : undefined}
         title={t("Preview: adds OpenAI's long-context price uplift (requests above the threshold, e.g. 272K input tokens) to the API amounts, as the paid API would charge. Applies to Capacity, Plan comparison and Traffic history window values. Nothing is saved and no setting changes; it starts off every time.", "Podgląd: dolicza do kwot API dopłatę OpenAI za długi kontekst (żądania powyżej progu, np. 272K tokenów wejścia), tak jak naliczyłoby płatne API. Działa na Pojemności, Porównaniu planów i wartościach okien Historii ruchu. Nic się nie zapisuje i nie zmienia ustawień; zawsze startuje wyłączony.")
           + (contextPreview && !contextPreviewApplies ? t(" Amounts on this screen do not include the preview yet.", " Kwoty na tym ekranie nie uwzględniają jeszcze podglądu.") : "")
@@ -89,7 +96,7 @@ return (
         onClick={() => setContextPreview(!contextPreview)}>
         <span className="shell-context-track" aria-hidden="true"><span /></span>
         {compact ? t("Ctx", "Kont.") : t("OpenAI context in price", "Kontekst OpenAI w cenie")}
-      </button>
+      </button>}
       <button type="button" className="shell-privacy" aria-pressed={hidden}
         aria-label={hidden ? t("Reveal sensitive data", "Odkryj dane wrażliwe") : t("Hide sensitive data", "Ukryj dane wrażliwe")}
         title={t("Screen-sharing privacy: hides emails, accounts, machines, projects and paths, including tooltips and report exports. Read-only while enabled. Source data and network responses remain unchanged.", "Prywatność ekranu: ukrywa maile, konta, maszyny, projekty i ścieżki, także w podpowiedziach i eksportach raportów. Po włączeniu tylko odczyt. Dane źródłowe i odpowiedzi sieciowe pozostają bez zmian.")}
@@ -113,7 +120,7 @@ return (
           </> : <path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" />}
         </svg>
       </button>
-      <Selector
+      {view === "full" && <><Selector
         ariaLabel={t("Language", "Język")}
         title={t("Language", "Język")}
         value={language}
@@ -151,7 +158,7 @@ return (
             </div>
           </div>
         )}
-      </div>
+      </div></>}
     </header>
   );
 }

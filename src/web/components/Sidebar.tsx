@@ -1,4 +1,4 @@
-import { NAVIGATION, navLocation, navText, sectionScreen, type NavSection, type ScreenId } from "../lib/screens";
+import { NAVIGATION, inSimpleMenu, navLocation, navText, sectionScreen, type NavSection, type ScreenId } from "../lib/screens";
 import { BRAND_MARK } from "./brand-mark";
 import { relativeTime, full } from "../lib/format";
 import { translate, useI18n } from "../lib/i18n";
@@ -14,6 +14,7 @@ export function Sidebar({
   onToggleCollapse,
   status,
   headerHeight = 52,
+  simple = false,
 }: {
   screen: ScreenId;
   goto: (s: ScreenId) => void;
@@ -22,10 +23,13 @@ export function Sidebar({
   /** `basis` "sync": the foot reports the application's last synchronization, not a subscription's samples. */
   status: { cycleBadge?: string; cycleCount?: number; lastSync: string | null; calls: number | null; live: boolean | null; basis?: "series" | "sync" };
   headerHeight?: number;
+  /** The simple view: its four pages and Settings, without badges and the foot's data status (approved 2026-12-22). */
+  simple?: boolean;
 }) {
   const { language } = useI18n();
   const width = collapsed ? NAV_W_COLLAPSED : NAV_W;
   const active = navLocation(screen).section.id;
+  const shown = (sections: readonly NavSection[]) => simple ? sections.filter(inSimpleMenu) : sections;
   const item = (n: NavSection, badge?: string) => {
     const label = navText(n.label, language);
     return (
@@ -42,12 +46,12 @@ export function Sidebar({
     <aside className={`shell-nav${collapsed ? " is-collapsed" : ""}`} style={{ width, flexBasis: width, top: headerHeight, height: `calc(100vh - ${headerHeight}px)` }}>
       <div className="shell-nav-brand"><Brand compact={collapsed} /></div>
       <nav className="shell-nav-list">
-        {MAIN.map((n) => item(n, n.id === "overview" ? status.cycleBadge : n.id === "limits" && status.cycleCount != null ? String(status.cycleCount) : undefined))}
+        {shown(MAIN).map((n) => item(n, simple ? undefined : n.id === "overview" ? status.cycleBadge : n.id === "limits" && status.cycleCount != null ? String(status.cycleCount) : undefined))}
       </nav>
       <div className="shell-nav-rule" />
-      <nav className="shell-nav-list is-system">{SYS.map((n) => item(n))}</nav>
+      <nav className="shell-nav-list is-system">{shown(SYS).map((n) => item(n))}</nav>
       <div className="shell-nav-foot">
-        {!collapsed && (
+        {!collapsed && !simple && (
           <div className="shell-nav-status">
             <div className="shell-nav-live">
               <span className={`shell-nav-dot${status.live ? " is-live" : ""}`} />

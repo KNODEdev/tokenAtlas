@@ -37,3 +37,12 @@ MetricHistoryChart uses the existing chart palette, axes and keyboard convention
 its local stylesheet controls chart sizing, focus and layout. No new appearance
 tokens or shared primitive variants. Chart and selected report precede the complete
 revision table; observation dates run chronologically only inside the chart.
+
+2026-12-22: the simple view (`screens/simple`, owner-approved mockup). Its pages compose
+existing pieces: `.screen-head`, `Pill`, `Bar`, `KpiStrip`, `Table`, the rail's rows and
+`ProbeShape`, `WindowChart`, `MonthsChart` and `UsageChart`. `Simple.css` carries layout
+over tokens. One new control: `ViewSwitch` (`.shell-view`), the only switch whose chosen
+option is filled with the accent, as the owner asked. Shared pieces changed: `WindowChart`
+shows its unit tabs only with more than one unit, `MonthsChart` takes `ratioNote`, and
+`ChartExportOffered` hides the image buttons on simple pages. Each page opens with one
+conclusion sentence (`Claim`); figures come from the advanced view's own reports.
