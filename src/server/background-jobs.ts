@@ -239,8 +239,12 @@ const JOBS: readonly BackgroundJob[] = [
   } },
   { scope: "claude-card-metadata", run(turn) {
     if (!turn.canWrite() || !hasTables(turn.db,["claude_card_state","limit_windows","window_usage"])) return false;
-    const result = advanceClaudeCardMetadata(turn.db,{canWrite:turn.canWrite,
-      accounts:(turn.config.subscriptions ?? []).filter(row => ledgerProviderOf(row.vendor ?? "codex")?.id === "claude").map(row => row.id)});
+    const accounts = (turn.config.subscriptions ?? []).filter(row => ledgerProviderOf(row.vendor ?? "codex")?.id === "claude").map(row => row.id);
+    const deadline = performance.now() + Math.min(BACKLOG_SLICE_MS, turn.turnMs);
+    // One reading leaves several short steps; a turn per step would repeat every other job's checks each time.
+    let result;
+    do result = advanceClaudeCardMetadata(turn.db, { canWrite: turn.canWrite, accounts });
+    while (result.account && result.pending && performance.now() < deadline && turn.canWrite());
     turn.backlog.report("claude-card-metadata","windows","preparing Claude card metadata","items",result.pending ? 1 : 0);
     return !!result.account && result.pending;
   } },
