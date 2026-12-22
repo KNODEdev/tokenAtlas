@@ -96,6 +96,10 @@ export interface BackgroundTurnResult {
   answersStored?: boolean;
   networkInFlight?: boolean;
   nativeInFlight?: boolean;
+  /** Archive files are still being verified; that work leaves no trace in the database. */
+  filesPending?: boolean;
+  /** No writing job ran: nothing had changed since a turn that left nothing to do (idle-turn-gate.ts). */
+  idle?: boolean;
 }
 interface BackgroundJob {
   scope: string;
@@ -315,10 +319,11 @@ const JOBS: readonly BackgroundJob[] = [
     turn.backlog.report("gauge-journal", "deliver", "delivering limit readings to the archive", "readings", result.journal.pending ?? 0);
     return result.journal.error === null && !!result.journal.pending;
   } },
-  { scope: "archive-verification", readOnly: true, independentOfRebuild: true, run(turn) {
+  { scope: "archive-verification", readOnly: true, independentOfRebuild: true, run(turn, result) {
     if (turn.verifyLocalArchive === false || !ARCHIVE_ROOT || !fs.existsSync(path.join(ARCHIVE_ROOT, ".archive-inventory", "identity.json"))) return false;
     const verified = advanceArchiveVerification({ archiveRoot: ARCHIVE_ROOT, roots: archiveCopyRoots, budgetMs: Math.min(250, turn.turnMs || 250) });
     for (const copy of verified.differing) console.warn(`[tokenAtlas archive] copy differs from its original; the next copy pass compares them: ${copy}`);
+    result.filesPending = verified.total > 0;
     if (verified.total) turn.progress.report("archive-verification", "verify", "verifying archive copies", "files", verified.done, verified.total);
     else turn.progress.end("archive-verification");
     return false;

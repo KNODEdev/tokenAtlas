@@ -45,7 +45,7 @@ function fixture() {
 }
 const url = "http://local/api/account-history?group=day";
 const settle = () => Bun.sleep(0);
-const reader = (worker: FakeWorker) => createDataRead(() => worker as unknown as Worker, { workers: 1 });
+const reader = (worker: FakeWorker, prefillRefreshMs?: number) => createDataRead(() => worker as unknown as Worker, { workers: 1, prefillRefreshMs });
 
 test("Claude calibration changes invalidate only the stored screens consuming its estimate", () => {
   const { ctx, close } = fixture();
@@ -600,7 +600,7 @@ test("a subscription's window rail is computed before the other screens waiting 
 });
 
 test("prefill computes every screen's default answers one at a time, rails first, then goes idle until a mark", async () => {
-  const { ctx, sqlite, close, reply } = storedFixture(), worker = new FakeWorker(), read = reader(worker);
+  const { ctx, sqlite, close, reply } = storedFixture(), worker = new FakeWorker(), read = reader(worker, 0);
   (ctx.accounts as { subscriptions: unknown[] }).subscriptions = [{ id: "grok-x", vendor: "grok" }];
   const urls = () => worker.work.map(work => (work.request as { url: string }).url.split("?")[0]);
   const step = async () => { read.prefill(ctx); await Bun.sleep(5); };
@@ -627,6 +627,60 @@ test("prefill computes every screen's default answers one at a time, rails first
     expect(urls()).toEqual(["/api/windows", "/api/cycle-breakdown", "/api/subscription-accounting", "/api/windows"]);
     reply(worker, { windows: [] }); await step(); await step(); await step();
     expect(worker.work).toHaveLength(4);
+  } finally { await read.close(); close(); }
+});
+
+/** A Claude account whose rail lists one closed window; every listed answer computed and published. */
+async function filledClaude(prefillRefreshMs?: number) {
+  const base = storedFixture(), { ctx, sqlite, reply } = base, worker = new FakeWorker(), read = reader(worker, prefillRefreshMs);
+  (ctx.accounts as { subscriptions: unknown[] }).subscriptions = [{ id: "claude-x", vendor: "claude" }];
+  const urls = () => worker.work.map(work => (work.request as { url: string }).url);
+  let answered = 0;
+  const run = async (turns = 40) => {
+    for (let turn = 0; turn < turns; turn++) {
+      read.prefill(ctx); await Bun.sleep(2);
+      if (worker.work.length > answered) {
+        const rail = urls()[answered]!.startsWith("/api/windows");
+        reply(worker, rail ? { windows: [{ isCurrent: false, startIso: W1, resetIso: W2 }] } : { card: true }); answered++;
+      }
+    }
+  };
+  read.prefillReady(true);
+  await run();
+  publish(read, sqlite);
+  const closed = urls().filter(url => url.startsWith("/api/claude-limit-card") && url.includes("from="));
+  return { ...base, worker, read, urls, run, closed };
+}
+
+test("a mark over a whole account refreshes its rails in the background; a closed window's stale card waits for its reader", async () => {
+  const { ctx, sqlite, close, read, urls, run, closed } = await filledClaude(0);
+  try {
+    expect(closed).toHaveLength(1);
+    expect(read.prefillState()).toMatchObject({ idle: true, computed: 0 });
+    const filled = urls().length;
+    markWindowAnswersDirty(sqlite, { provider: "claude", account: "claude-x", fromMs: 0, untilMs: null });
+    await run();
+    const refreshed = urls().slice(filled);
+    expect(refreshed.length).toBeGreaterThan(0);
+    expect(refreshed).toContain("/api/windows?account=claude-x");
+    expect(refreshed).not.toContain(closed[0]!);
+    // The reader gets the stored card at once.
+    const response = await read(ctx, new Request(`http://local${closed[0]}`));
+    expect(response.headers.get("X-Analysis")).toBe("stale");
+    expect(await response.json()).toEqual({ card: true });
+  } finally { await read.close(); close(); }
+});
+
+test("a burst of marks does not recompute prefilled answers again and again", async () => {
+  const { sqlite, close, read, urls, run } = await filledClaude();
+  try {
+    const filled = urls().length;
+    for (let mark = 0; mark < 5; mark++) {
+      markWindowAnswersDirty(sqlite, { provider: "claude", account: "claude-x", fromMs: 0, untilMs: null });
+      await run(4);
+    }
+    expect(urls()).toHaveLength(filled);
+    expect(read.prefillState().idle).toBe(true);
   } finally { await read.close(); close(); }
 });
 
@@ -665,7 +719,7 @@ test("requests checked together share one read of the configuration stamp and of
 });
 
 test("a prefill step over current answers reads the configuration stamp once, however many requests it checks", async () => {
-  const { ctx, sqlite, close, reply } = storedFixture(), worker = new FakeWorker(), read = reader(worker);
+  const { ctx, sqlite, close, reply } = storedFixture(), worker = new FakeWorker(), read = reader(worker, 0);
   (ctx.accounts as { subscriptions: unknown[] }).subscriptions = ["a", "b", "c", "d", "e", "f"].map(name => ({ id: `grok-${name}`, vendor: "grok" }));
   const step = async () => { read.prefill(ctx); await Bun.sleep(5); };
   const counted = sharedReads();

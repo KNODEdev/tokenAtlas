@@ -40,6 +40,8 @@ import { handleWindowProjects, windowProjectsProvider, windowProjectsRequest } f
  * writer, background recompute, prefill and the read (data-read.ts).
  */
 export type StoredScope = AnswerScope & { family: string };
+/** `PrefillRequest.order` of a window that has ended. */
+export const CLOSED_WINDOW = 2;
 /** A request a screen makes when it is first opened, prefilled in the background (data-read.ts). */
 export interface PrefillRequest {
   url: URL;
@@ -131,7 +133,7 @@ function codexCycles(ctx: AppContext, stored: StoredBody): Array<{ account: stri
     return model.cycles.map(cycle => ({ account: id, model, cycle }));
   }));
 }
-const cycleOrder = (cycle: CycleView, endIso: string) => ({ order: cycle.isActive ? 1 : 2, endMs: Date.parse(endIso) });
+const cycleOrder = (cycle: CycleView, endIso: string) => ({ order: cycle.isActive ? 1 : CLOSED_WINDOW, endMs: Date.parse(endIso) });
 
 /**
  * Dated breakdowns read the account's selected homes, source mapping, Codex policy and (when filtered)
@@ -293,7 +295,7 @@ export const WINDOW_SCREENS: Readonly<Record<string, WindowScreen>> = {
     prefill: (ctx, stored) => subscriptionsOf(ctx).filter(item => item.provider === "claude").flatMap(({ id }) => [
       { order: 0, endMs: Date.now(), moving: false, url: request("/api/claude-limit-card", { account: id }) },
       ...((stored(request("/api/windows", { account: id })) as WindowsResponse | null)?.windows ?? [])
-        .flatMap(window => !window.isCurrent && window.startIso && window.resetIso ? [{ order: 2, endMs: Date.parse(window.resetIso),
+        .flatMap(window => !window.isCurrent && window.startIso && window.resetIso ? [{ order: CLOSED_WINDOW, endMs: Date.parse(window.resetIso),
           moving: false, url: request("/api/claude-limit-card", { account: id, from: window.startIso, until: window.resetIso }) }] : []),
     ]),
   },

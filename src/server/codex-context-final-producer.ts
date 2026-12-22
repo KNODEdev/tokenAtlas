@@ -41,13 +41,22 @@ export function overlayBillingApi(base:StoredCycleRow,preview:StoredCycleRow):St
  if(before.resets&&after.resets)for(const key of Object.keys(before.resets))if(before.resets[key]&&after.resets[key])before.resets[key]={...before.resets[key],api_usd:after.resets[key].api_usd};
  return {...base,api_usd:preview.api_usd,capacity_usd:preview.capacity_usd,detail:JSON.stringify(before)};
 }
+/**
+ * One writing companion per connection: the calculators keep what they derive (project rules, session parents) by
+ * connection object, so a companion made for every turn made them derive it again each time (about 0.5 s).
+ */
+const companions=new WeakMap<Database,Database>();
+function companionOf(db:Database):Database{let companion=companions.get(db);if(!companion)companions.set(db,companion=finalContextDatabase(db,true));return companion;}
+/** The digest of a compiled policy, which nobody changes; its text is half a megabyte. */
+const policyDigests=new WeakMap<object,string>();
+function policyDigest(policy:object):string{let digest=policyDigests.get(policy);if(!digest)policyDigests.set(policy,digest=finalHash(policy));return digest;}
 /** One bounded background stage, using the existing pure calculators and only allowlisted companion writes. */
 export function advanceFinalContext(db:Database,options:RateProducerOptions){
  let written=0,processed=0;if(!hasFinalContext(db))return {written,processed,pending:false};
  if(options.canWrite?.()===false)return {written,processed,pending:true};
  const state=readCodexContextState(db),details=contextDetailsState(db);
  if(!state||codexContextPending(db,state)||!details||details.pending||contextWindowRangesPending(db)||db.query("SELECT 1 FROM codex_context_model_pending LIMIT 1").get())return {written,processed,pending:true};
- const now=options.now??Date.now(),day=new Date(now).toISOString().slice(0,10),ledger=finalContextPolicy(options.rates),proxy=finalContextDatabase(db,true);
+ const now=options.now??Date.now(),day=new Date(now).toISOString().slice(0,10),ledger=finalContextPolicy(options.rates),proxy=companionOf(db);
  const projectDay=(db.query("SELECT value FROM project_plan_state WHERE key='price-date'").get() as {value:string}|null)?.value??day;
  const referenceDay=(row:FinalWindowSource)=>{try{const value=JSON.parse(row.reference??'null')?.day;return /^\d{4}-\d{2}-\d{2}$/.test(value??'')?value:projectDay;}catch{return projectDay;}};
  const inputsOf=(row:FinalWindowSource|null)=>{
@@ -60,7 +69,7 @@ export function advanceFinalContext(db:Database,options:RateProducerOptions){
  };
  const configuration=finalHash([options.catalog,options.config]);
  if(finalState(db,"configuration")!==configuration)db.transaction(()=>{setFinalState(db,"configuration",configuration);setFinalState(db,"catalog",finalHash(options.catalog));setFinalState(db,"ready","0");}).immediate();
- const policy=finalHash(ledger.policy.policy),priorPolicy=finalState(db,"policy");
+ const policy=policyDigest(ledger.policy.policy),priorPolicy=finalState(db,"policy");
  if(priorPolicy!==policy||finalState(db,"window-inputs")!=="3"){
    const windows=db.query("SELECT account,counter,window_id,inputs FROM codex_context_final_windows").all() as {account:string;counter:string;window_id:string;inputs:string}[];
    db.transaction(()=>{for(const old of windows){const row=source(db,[old.account,old.counter,old.window_id]);if(old.inputs!==inputsOf(row))db.query("INSERT OR IGNORE INTO codex_context_final_pending VALUES(?,?,?)").run(old.account,old.counter,old.window_id);}

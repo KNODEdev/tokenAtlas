@@ -4,7 +4,7 @@ import { describe, expect, test, spyOn } from "bun:test";
 import { Database } from "./sqlite";
 import { createCodexLedgerSchema, readCodexLedgerPublishedBand, persistCodexLedgerBand } from "./codex-price-ledger";
 import { CODEX_LEDGER_VARIANTS, readCodexLedgerSeries } from "./codex-price-ledger-read";
-import { CODEX_LEDGER_SCOPE, codexLedgerCompatibilityDays, codexLedgerReadContext, ledgerAmountFromCompatibility, readCodexLedgerCompatibilityDimRows,
+import { CODEX_LEDGER_SCOPE, codexLedgerCompatibilityDays, codexLedgerReadContext, fixCodexLedgerRules, ledgerAmountFromCompatibility, readCodexLedgerCompatibilityDimRows,
   readPublishedCodexLedgerContext, sumCodexLedgerCompatibilityAmounts, readCodexLedgerCompatibilityTotals, readCodexLedgerOwnedSeries,
   codexLedgerApiTokenAmounts, codexLedgerReadStamp } from "./codex-ledger-adapters";
 import { processCodexLedgerBatch } from "./codex-ledger-producer";
@@ -329,4 +329,23 @@ describe("published Codex compatibility adapters", () => {
       expect(codexUsagePriceReadiness(db, { rulesRevision: context.rulesRevision }).reason).toBe("usage-price-rules-pending");
     });
   });
+});
+
+test("a card declared fixed answers without comparing its rules until either rule object is replaced", () => {
+  const card = { version: 2, currency: "USD", unit: "per 1M", vendors: {}, codex_ledger_policy: policy() } as unknown as RateCard;
+  const edited = structuredClone(card), before = codexLedgerReadContext(edited);
+  edited.codex_ledger_policy!.base_rules[0]!.rates = { in_uncached: "2", in_cache_read: "0.2", out_total: "10" };
+  expect(codexLedgerReadContext(edited).rulesRevision).not.toBe(before.rulesRevision);
+  fixCodexLedgerRules(card);
+  const first = codexLedgerReadContext(card), stringify = spyOn(JSON, "stringify");
+  try {
+    expect(codexLedgerReadContext(card)).toBe(first);
+    expect(stringify).not.toHaveBeenCalled();
+  } finally { stringify.mockRestore(); }
+  const next = policy();
+  next.base_rules[0]!.rates = { in_uncached: "2", in_cache_read: "0.2", out_total: "10" };
+  card.codex_ledger_policy = next;
+  const changed = codexLedgerReadContext(card);
+  expect(changed).not.toBe(first);
+  expect(changed.rulesRevision).not.toBe(first.rulesRevision);
 });

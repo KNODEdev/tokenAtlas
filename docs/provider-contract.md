@@ -117,10 +117,15 @@ per dostawca.
   `produce` i `prefill` (żądania, które interfejs wysyła przy pierwszym otwarciu, dla każdego konta i okna, wyprowadzone
   tymi samymi funkcjami klienta z zapisanych odpowiedzi paska okien).
 - **Wypełnianie z góry** (`data-read.ts`): gdy `limit_windows` i `window_usage` są aktualne, kolejka tych samych
-  workerów liczy odpowiedzi brakujące albo nieaktualne przez znacznik lub konfigurację, za każdym innym zadaniem,
-  najwyżej na wszystkich workerach poza jednym (trzy workery: dwie odpowiedzi naraz, trzeci wolny dla żądań):
-  najpierw paski okien, potem bieżące okna, potem zamknięte od najnowszych. Żądanie z ruchomym końcem liczy się tylko, gdy jego rodzina nie ma żadnej odpowiedzi. Przebieg listy
-  bez obliczeń kończy pracę do następnego znacznika, zmiany konfiguracji albo dnia.
+  workerów liczy odpowiedzi brakujące, a paski okien i bieżące okna także nieaktualne przez znacznik lub konfigurację,
+  za każdym innym zadaniem i po jednej naraz: najpierw paski okien, potem bieżące okna, potem zamknięte od najnowszych
+  (po każdym zamkniętym przerwa równa czasowi liczenia). Nieaktualna odpowiedź zamkniętego okna czeka na odczyt: ekran
+  dostaje ją od razu, a następczyni liczy się w tle. Żądanie z ruchomym końcem liczy się tylko, gdy jego rodzina nie ma
+  żadnej odpowiedzi. Przebieg listy bez obliczeń kończy pracę do następnego znacznika, zmiany konfiguracji albo dnia,
+  nie krócej niż na 5 minut (`PREFILL_REFRESH_MS`).
+- **Bezczynny serwer** (`idle-turn-gate.ts`): tura zapisującego w tle, która nic nie zapisała i nie zostawiła pracy, wstrzymuje
+  następne, dopóki inne połączenie nie zatwierdzi zmian, nie zmieni się konfiguracja lub cennik albo nie minie minuta
+  (praca zależna od zegara i plików). Producent, którego praca nie wynika z zapisanych wierszy, musi to zgłosić w wyniku tury.
 - **Adapter dostawcy** dostarcza tylko `produce`: funkcję budującą odpowiedź jednego żądania ze wspólnych
   rejestrów (rejestr wycen, `limit_windows`, `window_usage`, odczyty limitu). Producent czyta sumy rejestru, nie wywołania: odpowiedź okna Codex to sumy godzin
   (`codex_price_ledger_aggregates`, ziarno `hour`) i z wywołań tylko kawałki godzin przeciętych przez granice okna, sesji,

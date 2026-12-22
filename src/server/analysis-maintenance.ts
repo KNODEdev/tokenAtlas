@@ -47,10 +47,11 @@ export function startAnalysisMaintenance(dbPath: string, config: () => CurrentCo
     if (moreAnswers && result.answersStored) pending = true;
     moreAnswers = false;
     if (stopped) return;
-    // A job failing the same way turn after turn is reported once.
+    // A job failing the same way turn after turn is reported once; a skipped turn says nothing about it.
     for (const [scope, message] of Object.entries(result.errors))
       if (reported[scope] !== message) console.warn(`[tokenAtlas background] ${scope} failed; its queue is retained:`, message);
-    reported = firstTokenOnly ? { ...reported, "first-token-times": result.errors["first-token-times"] ?? "" } : result.errors;
+    reported = result.idle ? { ...reported, ...result.errors }
+      : firstTokenOnly ? { ...reported, "first-token-times": result.errors["first-token-times"] ?? "" } : result.errors;
     if (result.errors.turn) retryAfter = now() + FAILED_TURN_RETRY_MS;
     if (result.journal) recordGaugeJournalDelivery(result.journal);
     onIdle(result);

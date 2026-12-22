@@ -35,7 +35,24 @@ export interface CodexLedgerReadContext { policy: CompiledCodexLedgerPolicy; rul
  * card with every job). Readers do not change the context.
  */
 let lastReadContext: { key: string; context: CodexLedgerReadContext } | null = null;
+const fixedCards = new WeakMap<RateCard, { policy?: unknown; accounting?: unknown; context?: CodexLedgerReadContext }>();
+/**
+ * Declares that nobody edits this card's rules in place, so the same object answers without comparing their text.
+ * The background producers ask once per window and day, and writing out half a megabyte of rules each time took most
+ * of their turn. Only for a card read from the file, which an edit replaces with a new object.
+ */
+export function fixCodexLedgerRules(card: RateCard): void {
+  if (!fixedCards.has(card)) fixedCards.set(card, {});
+}
 export function codexLedgerReadContext(card: RateCard): CodexLedgerReadContext {
+  const fixed = fixedCards.get(card);
+  if (!fixed) return readContextByText(card);
+  if (fixed.context && fixed.policy === card.codex_ledger_policy && fixed.accounting === card.codex_accounting) return fixed.context;
+  fixed.context = readContextByText(card);
+  fixed.policy = card.codex_ledger_policy; fixed.accounting = card.codex_accounting;
+  return fixed.context;
+}
+function readContextByText(card: RateCard): CodexLedgerReadContext {
   const key = JSON.stringify([card.codex_ledger_policy ?? null, card.codex_accounting ?? null]);
   if (lastReadContext?.key !== key) {
     const settings = codexLedgerSettings(card);

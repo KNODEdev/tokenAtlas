@@ -17,7 +17,7 @@ import { clockBoundaryMs, preparedAtMs, presentClockFields } from "./data-clock"
 import type { ActivityIssueReason } from "../shared/app-activity";
 import { hasFamilyAnswer, readFamilyAnswer, readWindowAnswer, readWindowAnswerState, windowAnswerIsCurrent, windowAnswerMarkedSince,
   windowAnswerMarkSeq, readWindowAnswerBatch, type AnswerScope, type WindowAnswer } from "../db/window-answers";
-import { prefillRequests, storedScopeOf, WINDOW_SCREENS, type StoredScope } from "./window-screens";
+import { CLOSED_WINDOW, prefillRequests, storedScopeOf, WINDOW_SCREENS, type StoredScope } from "./window-screens";
 import { CLAUDE_CODE_CAPACITY_ALGORITHM } from "../shared/claude-code-capacity";
 import { IdleReadWorkers } from "./idle-read-workers";
 import { ResponseMemoryBudget, ResponseMemoryCache, stringMemoryBytes } from "./response-memory";
@@ -151,12 +151,14 @@ type WorkerMessage = { report?: AnalysisReport; snapshot?: AnalysisSnapshot; err
 interface Job { key: string; work: DataWork; background: boolean; first: boolean; prefill: boolean; finish(message: WorkerMessage | null): void }
 /** Requests a prefill step checks at most before it yields the thread. */
 const PREFILL_CHECKS = 200;
-/**
- * Workers computing answers at once: a long one does not hold every other screen. The prefill uses all but one of them
- * (on the measurement machine a sustained load runs each core at about a sixth of its burst speed, so answers computed
- * side by side finish sooner), and a request finds the last one free.
- */
+/** Workers computing answers at once: a long one does not hold every other screen. The prefill uses one of them. */
 const WORKERS = 3;
+/**
+ * The least time between two prefill passes over answers that already exist. Readings and imports mark the open
+ * windows every few minutes, in bursts; a stale answer is served at once and recomputed when it is read, so
+ * following every mark would only keep a core busy for screens nobody opened.
+ */
+export const PREFILL_REFRESH_MS = 5 * 60_000;
 /**
  * A background refresh of the same answer waits at least this long after the previous computation, or three
  * times its duration: while the background writer catches up, marks arrive every turn, and recomputing on
@@ -166,7 +168,8 @@ const REFRESH_SPACING_MS = 15_000;
 
 /** `light`: the lookup lane (direct-read.ts) the cycle batch reads its rows from, off the HTTP thread. */
 export function createDataRead(workerFactory = createDataReadWorker,
-  options: { workers?: number; idleMs?: number; memory?: ResponseMemoryBudget; light?: LightReader; canStart?: () => boolean } = {}) {
+  options: { workers?: number; idleMs?: number; memory?: ResponseMemoryBudget; light?: LightReader; canStart?: () => boolean;
+    /** Tests: the least time between prefill passes over existing answers. */ prefillRefreshMs?: number } = {}) {
   const memory = options.memory ?? new ResponseMemoryBudget();
   const answers = new ResponseMemoryCache<Answer>(memory, answer => stringMemoryBytes(answer.version)
     + ("body" in answer ? stringMemoryBytes(answer.body) + stringMemoryBytes(JSON.stringify(answer.headers)) : 0), MAX_ANSWERS);
@@ -180,7 +183,7 @@ export function createDataRead(workerFactory = createDataReadWorker,
   let toStore: WindowAnswer[] = [];
   let lastContext: AppContext | null = null;
   const queue: Job[] = [], busy = new Map<Worker, Job>();
-  const poolSize = Math.max(1, options.workers ?? WORKERS);
+  const poolSize = Math.max(1, options.workers ?? WORKERS), prefillRefreshMs = options.prefillRefreshMs ?? PREFILL_REFRESH_MS;
   let started = 0, stopped = false;
   const idle = new IdleReadWorkers(() => { started--; }, options.idleMs);
   /** When each answer was last computed and how long it took. */
@@ -384,12 +387,20 @@ export function createDataRead(workerFactory = createDataReadWorker,
   /**
    * Prefill (window-screens.ts `prefill`): the answers of every window screen the UI opens by default, for every
    * account and window, computed one at a time on a worker no request waits for, behind every other job: the rails,
-   * then current windows, then closed windows newest first. An answer is computed when it is missing, or stale by a
-   * mark or the configuration (the clock alone does not make a prefilled answer worth recomputing; a read refreshes
-   * it). A pass over the list that computes nothing leaves the prefill idle until a new mark, configuration or day.
+   * then current windows, then closed windows newest first. An answer is computed when it is missing; a rail or a
+   * current window also when it is stale by a mark or the configuration (the clock alone does not make a prefilled
+   * answer worth recomputing). A stale closed window waits for its reader, who gets the stored answer at once: one
+   * Claude reading marks the card of every closed window of the account, hundreds of answers of a second each.
+   * After each closed window the prefill rests as long as it worked, so a first fill leaves half a core free.
+   * A pass over the list that computes nothing leaves the prefill idle until a new mark, configuration or day,
+   * and at least `PREFILL_REFRESH_MS`.
    */
   const prefill = { ready: false, plan: [] as ReturnType<typeof prefillRequests>, cursor: 0, computed: 0, railsComputed: 0, pass: "",
     idle: null as string | null, jobs: new Set<string>(), attempted: new Map<string, string>(),
+    /** No pass over existing answers starts, and no closed window is computed, before these instants. */
+    nextPassAt: 0, restUntil: 0,
+    /** This pass left a stale answer computed a moment ago: the next one is due even without a new mark. */
+    deferred: false,
     /** Since when the prefill has been computing, and how many answers, for one line when it goes idle. */
     busySince: null as number | null, total: 0 };
   const prefillStamp = (ctx: AppContext, reads: ReturnType<typeof configurationReads>) =>
@@ -408,21 +419,27 @@ export function createDataRead(workerFactory = createDataReadWorker,
     if (item.moving) return !toStore.some(answer => answer.route === route && answer.family === item.scope.family)
       && !hasFamilyAnswer(ctx.sqlite, route, item.scope.family) ? configuration : null;
     const state = prepared.get(item.key) ?? readWindowAnswerState(ctx.sqlite, route, item.key);
-    return !state || state.configuration !== configuration || !!state.dirty || windowAnswerMarkedSince(ctx.sqlite, state.scope, state.checked)
-      ? configuration : null;
+    if (!state) return configuration;
+    if (item.order === CLOSED_WINDOW) return null;
+    if (state.configuration === configuration && !state.dirty && !windowAnswerMarkedSince(ctx.sqlite, state.scope, state.checked)) return null;
+    const last = computed.get(item.key);
+    if (!last || Date.now() - last.finished >= prefillRefreshMs) return configuration;
+    prefill.deferred = true;
+    return null;
   };
   const prefillStep = (ctx: AppContext) => {
     if (options.canStart && !options.canStart()) return;
-    // Only on a worker no request waits for, and on all workers but one (one at a time with a single worker).
-    if (!prefill.ready || stopped || prefill.jobs.size >= Math.max(1, poolSize - 1) || queue.length || busy.size >= poolSize
+    // One at a time, only on a worker no request waits for.
+    if (!prefill.ready || stopped || prefill.jobs.size || queue.length || busy.size >= poolSize || Date.now() < prefill.restUntil
       || !ctx.dbPath || ctx.dbPath === ":memory:") return;
+    if (prefill.idle !== null && Date.now() < prefill.nextPassAt) return;
     const reads = configurationReads(ctx);
     if (prefill.cursor >= prefill.plan.length) {
       const stamp = prefillStamp(ctx, reads);
       if (prefill.idle === stamp) return;
       // A new pass over a list derived from the rails as stored now (a pass stores rails the next one reads).
       prefill.plan = prefillRequests(ctx, storedBody(ctx));
-      prefill.cursor = 0; prefill.computed = 0; prefill.railsComputed = 0; prefill.pass = stamp; prefill.idle = null;
+      prefill.cursor = 0; prefill.computed = 0; prefill.railsComputed = 0; prefill.pass = stamp; prefill.idle = null; prefill.deferred = false;
     }
     for (let checks = 0; prefill.cursor < prefill.plan.length && checks < PREFILL_CHECKS; checks++) {
       const item = prefill.plan[prefill.cursor];
@@ -440,22 +457,23 @@ export function createDataRead(workerFactory = createDataReadWorker,
       // Tried once per pass: a register still preparing answers nothing, and a failure is kept until its scope changes.
       prefill.attempted.set(next.key, prefill.pass);
       prefill.jobs.add(next.key);
+      const startedAt = Date.now();
       const queued = computeStored(ctx, next.url, next.key, next.scope, true, () => {
         prefill.jobs.delete(next.key);
-        // The next request right away, after the current turn of the event loop.
-        if (!stopped) setTimeout(() => prefillStep(ctx), 0);
+        const rest = next.order === CLOSED_WINDOW ? Date.now() - startedAt : 0;
+        prefill.restUntil = Date.now() + rest;
+        if (!stopped) setTimeout(() => prefillStep(ctx), rest).unref?.();
       }, configuration);
       if (!queued) { prefill.jobs.delete(next.key); continue; }
       prefill.computed++; prefill.total++;
       if (next.order === 0) prefill.railsComputed++;
       prefill.busySince ??= Date.now();
-      // Another prefill on the next free worker, if one may run beside this one.
-      if (!stopped) setTimeout(() => prefillStep(ctx), 0);
       return;
     }
     if (prefill.cursor >= prefill.plan.length) {
       if (prefill.computed === 0) {
-        prefill.idle = prefill.pass;
+        prefill.idle = prefill.deferred ? "" : prefill.pass;
+        prefill.nextPassAt = Date.now() + prefillRefreshMs;
         if (prefill.busySince !== null) console.log(`[tokenAtlas window screens] prefill idle: ${prefill.total} answers computed in `
           + `${((Date.now() - prefill.busySince) / 1000).toFixed(1)} s, ${prefill.plan.length} requests listed`);
         prefill.busySince = null; prefill.total = 0;
