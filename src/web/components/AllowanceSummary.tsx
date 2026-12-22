@@ -245,6 +245,8 @@ export function MonthsChart({ sides, ratios, unit, format, t, locale, ratioNote 
             const x = first + slotIndex * (bar + gap), top = y(item.value), path = barPath(x, top, bar, bottom);
             const partial = item.partial, n = item.stats?.n ?? 0;
             const bound = partial ? unit === "api_standard" && partial.lower_bound : item.stats?.lower_bound;
+            // Under neighbouring bars a longer translation shortens to the bare percent.
+            const partialText = partial ? t("first {0}%", `pierwsze ${Math.round(partial.observed_pp)}%`, [Math.round(partial.observed_pp)]) : "";
             const prefix = `${partial ? "~" : ""}${bound ? "≥ " : ""}`;
             const title = partial
               ? `${item.view.name} · ${t("current cycle, {0}% of the meter so far", `bieżący cykl, dotąd ${Math.round(partial.observed_pp)}% licznika`, [Math.round(partial.observed_pp)])}`
@@ -256,7 +258,7 @@ export function MonthsChart({ sides, ratios, unit, format, t, locale, ratioNote 
                 : <><path d={path} style={{ fill: item.view.color }} /><path d={path} fill={`url(#${hatchId})`} /></>}
               <text className="muc-value" x={x + bar / 2} y={top - 7} textAnchor="middle">{`${prefix}${valueText(item.value)}`}</text>
               <text className={`muc-tick${!partial && n < 2 ? " allowance-thin" : ""}`} x={x + bar / 2} y={bottom + 17} textAnchor="middle">
-                {partial ? narrow ? `${Math.round(partial.observed_pp)}%` : t("first {0}%", `pierwsze ${Math.round(partial.observed_pp)}%`, [Math.round(partial.observed_pp)])
+                {partial ? narrow || partialText.length * 6.7 > bar + gap ? `${Math.round(partial.observed_pp)}%` : partialText
                   : narrow ? `n ${n}` : cyclesText(n, t)}</text>
               {!partial && !narrow && item.plans && item.plans.length > 1 && <text className="muc-tick allowance-thin" x={x + bar / 2} y={bottom + 31} textAnchor="middle">
                 {t("plan changed", "zmiana planu")}</text>}

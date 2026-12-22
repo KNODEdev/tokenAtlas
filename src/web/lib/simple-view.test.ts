@@ -3,7 +3,7 @@ import type { AllowanceRatio, AllowanceStats } from "../../shared/allowance-summ
 import type { GlobalUsageRow } from "../../shared/global-usage";
 import type { RosterCard } from "./roster";
 import { inSimpleMenu, NAVIGATION, simplePageOf, simpleScreenOf } from "./screens";
-import { allowanceChange, cardTitles, closedWindowEnd, defaultCard, headlineWindows, limitOutlook, nearLimits, simpleAccount, usageChange, valueVerdict } from "./simple-view";
+import { allowanceChange, cardTitles, closedWindowEnd, defaultCard, headlineWindows, limitOutlook, nearLimits, simpleAccount, splitSilent, usageChange, valueVerdict } from "./simple-view";
 import type { RailWindow } from "./windows";
 
 const HOUR = 3_600_000, NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -50,6 +50,14 @@ test("the page opens on the subscription that runs out first and keeps the reade
   expect(simpleAccount("a", cards, NOW)).toBe("a");
   expect(simpleAccount("__all__", cards, NOW)).toBe("b");
   expect(simpleAccount("kept", [], NOW)).toBe("kept");
+});
+
+test("several subscriptions without a reading share one card, a single or a selected one keeps its own", () => {
+  const cards = [card({ id: "a" }), card({ id: "b", usedPercent: null }), card({ id: "c", usedPercent: null }), card({ id: "d", resetIso: iso(-1) })];
+  const ids = (selected: string, list = cards) => { const { shown, silent } = splitSilent(list, selected, NOW); return [shown.map(item => item.id), silent.map(item => item.id)]; };
+  expect(ids("a")).toEqual([["a", "d"], ["b", "c"]]);
+  expect(ids("b")).toEqual([["a", "b", "c", "d"], []]);
+  expect(ids("a", cards.slice(0, 2))).toEqual([["a", "b"], []]);
 });
 
 test("titles use the plan while it tells subscriptions apart and the account when it does not", () => {

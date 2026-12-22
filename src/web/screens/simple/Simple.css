@@ -17,6 +17,7 @@
 .simple-card:hover { background: var(--raised); }
 .simple-card[data-selected] { border-color: var(--accent); background: var(--band); }
 .simple-card-head { display: flex; align-items: center; gap: var(--s-3); min-height: var(--s-10); }
+.simple-card-head > strong { font-size: var(--fs-6); font-weight: var(--fw-semibold); }
 .simple-card-pick { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); font-family: var(--font-sans); font-size: var(--fs-6); font-weight: var(--fw-semibold); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .simple-card-pick::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-card); }
 .simple-card-pick:focus-visible { outline: none; }

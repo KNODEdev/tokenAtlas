@@ -8,7 +8,7 @@ import { useI18n, type MessageTranslator } from "../../lib/i18n";
 import { planText } from "../../lib/no-plan";
 import { usePrivacy } from "../../lib/privacy";
 import { providerColor, subscriptionName, type RosterCard } from "../../lib/roster";
-import { cardTitles, closedWindowEnd, headlineWindows, limitOutlook, nearLimits, type LimitOutlook, type LimitVerdict } from "../../lib/simple-view";
+import { cardTitles, closedWindowEnd, headlineWindows, limitOutlook, nearLimits, splitSilent, type LimitOutlook, type LimitVerdict } from "../../lib/simple-view";
 import { subscriptionPlan } from "../../lib/subscription-plan";
 import { buildWindowInsights } from "../../lib/window-insights";
 import type { RailWindow } from "../../lib/windows";
@@ -50,14 +50,22 @@ export function SimpleOverview({ shell, cards, account, windows, windowHours, ac
   const now = Date.now(), hidden = usePrivacy();
   const titles = cardTitles(cards, card => shortProduct(card.vendor), card => planText(subscriptionPlan(card.vendor, card.plan) ?? card.plan)?.replace(" · ", " ") ?? null, hidden);
   const card = cards.find(item => item.id === account) ?? null;
+  const { shown, silent } = splitSilent(cards, account, now), tiles = shown.length + (silent.length ? 1 : 0);
+  const silentProducts = [...new Set(silent.map(item => shortProduct(item.vendor)))]
+    .map(name => `${name} ${silent.filter(item => shortProduct(item.vendor) === name).length}`).join(" · ");
   return <SimplePage {...shell}>
     {error && <ErrorState message={error} onRetry={onRetry} />}
     {!cards.length ? loading.cards ? <LoadingCard label={t("Loading subscriptions…", "Wczytywanie subskrypcji…")} height={140} shape="kpi" />
       : !error && <EmptyState title={t("No connected subscription yet", "Brak podłączonej subskrypcji")}
         detail={t("Limits appear once tokenAtlas may read them.", "Limity pojawią się, gdy tokenAtlas będzie mógł je odczytać.")}
         action={<GhostButton onClick={onAccess}>{t("Choose sources", "Wybierz źródła")}</GhostButton>} />
-    : <div className="simple-cards" data-columns={cards.length === 4 || cards.length > 6 ? 4 : 3}>{cards.map(item => <SubscriptionTile key={item.id} card={item} title={titles.get(item.id)!.title} now={now}
-        selected={item.id === account} onSelect={() => onSelect(item.id)} onSources={onSources} />)}</div>}
+    : <div className="simple-cards" data-columns={tiles === 4 || tiles > 6 ? 4 : 3}>{shown.map(item => <SubscriptionTile key={item.id} card={item} title={titles.get(item.id)!.title} now={now}
+        selected={item.id === account} onSelect={() => onSelect(item.id)} onSources={onSources} />)}
+      {silent.length > 0 && <article className="simple-card">
+        <div className="simple-card-head"><strong>{t("No limit reading ({0})", `Bez odczytu limitu (${silent.length})`, [silent.length])}</strong></div>
+        <span className="simple-card-note">{silentProducts}</span>
+        <button type="button" className="simple-link" onClick={onSources}>{t("Check the sources ›", "Sprawdź źródła ›")}</button>
+      </article>}</div>}
     {card && <WindowSection card={card} names={titles.get(card.id)!} windows={windows} windowHours={windowHours} activeKey={activeKey} loading={loading.windows} now={now}
       onWindow={onWindow} onCurrent={onCurrent} onHistory={onHistory} />}
   </SimplePage>;

@@ -5122,5 +5122,7 @@
   "{0}: no limit reading": "{0}: kein Limit-Messwert",
   "{0}: the last reading is too old for a forecast": "{0}: der letzte Messwert ist zu alt für eine Prognose",
   "{0}: the limit is used up": "{0}: das Limit ist aufgebraucht",
-  "{0}: too early for a forecast": "{0}: zu früh für eine Prognose"
+  "{0}: too early for a forecast": "{0}: zu früh für eine Prognose",
+  "No limit reading ({0})": "Ohne Limit-Messwert ({0})",
+  "Check the sources ›": "Quellen prüfen ›"
 }

@@ -92,6 +92,12 @@ export function simpleCards(cards: readonly RosterCard[], visible: (key: string,
   return shown.length ? shown : active;
 }
 
+/** Several subscriptions without a reading share one card, so they do not push the chart off the screen; the selected one keeps its own. */
+export function splitSilent(cards: readonly RosterCard[], selected: string, now = Date.now()): { shown: RosterCard[]; silent: RosterCard[] } {
+  const silent = cards.filter(card => card.id !== selected && limitOutlook(card, now).pending === "none");
+  return silent.length > 1 ? { shown: cards.filter(card => !silent.includes(card)), silent } : { shown: [...cards], silent: [] };
+}
+
 /** "Claude Max 20×" while that tells the subscriptions apart; two accounts on one plan are named by account, without its
  *  domain while that is enough. `whole` keeps the full name: "Hide data" masks only names it knows whole. */
 export function cardTitles(cards: readonly RosterCard[], productOf: (card: RosterCard) => string, planOf: (card: RosterCard) => string | null, whole = false):
