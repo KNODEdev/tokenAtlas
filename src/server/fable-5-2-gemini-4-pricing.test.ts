@@ -21,6 +21,16 @@ test("Claude Fable 5.2 and Mythos 5.2 have standard and fast rates", () => {
   expect(priceSubscriptionEvent(card, claude, event).amount).toBeCloseTo((8 + 0.2 + 10 + 16 + 40) / 1000, 12);
 });
 
+test("Claude Opus 5.6 and Sonnet 5.6 keep their rates above 200k input tokens", () => {
+  const day = "2026-12-21";
+  expect(getClaudeRate(card, "claude-opus-5-6", day, "standard", 300_000))
+    .toEqual({ in_uncached: 4, in_cache_read: 0.2, in_cache_write_5m: 5, in_cache_write_1h: 8, out_total: 20 });
+  expect(getClaudeRate(card, "claude-opus-5-6", day, "fast", 300_000))
+    .toEqual({ in_uncached: 8, in_cache_read: 0.4, in_cache_write_5m: 10, in_cache_write_1h: 16, out_total: 40 });
+  expect(getClaudeRate(card, "claude-sonnet-5-6", day, "standard", 300_000))
+    .toEqual({ in_uncached: 2, in_cache_read: 0.1, in_cache_write_5m: 2.5, in_cache_write_1h: 4, out_total: 10 });
+});
+
 test("Claude Sonnet 5.5 cache reads drop to $0.10 from 2026-10-07", () => {
   const rates = { in_uncached: 2, in_cache_write_5m: 2.5, in_cache_write_1h: 4, out_total: 10 };
   expect(getClaudeRate(card, "claude-sonnet-5-5", "2026-10-06", "standard")).toEqual({ ...rates, in_cache_read: 0.2 });
