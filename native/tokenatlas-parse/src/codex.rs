@@ -442,21 +442,23 @@ impl FirstTokenCollector {
         obj([("version", n(2)), ("turns", V::Arr(self.turns.into_values().collect()))])
     }
 }
-fn reconcile(bytes: &[u8], first_token_only: bool) -> Result<(Vec<Record>, bool, Marks, V), String> {
-    let mut records: Vec<Record> = vec![];
-    let mut marks: Marks = vec![];
-    let mut rich = vec![];
-    let mut counts: HashMap<String, VecDeque<usize>> = HashMap::new();
-    let mut units: HashMap<Option<String>, Vec<usize>> = HashMap::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut meter = None;
-    let mut start = 0;
-    let mut first_token = FirstTokenCollector::default();
-    for newline in memchr::memchr_iter(b'\n', bytes) {
-        let end = newline + 1;
-        let raw = &bytes[start..end];
-        let byte_start = start;
-        start = end;
+/// The usage records and response marks of a rollout, collected one line at a time.
+#[derive(Default)]
+struct Collector {
+    first_token_only: bool,
+    records: Vec<Record>,
+    marks: Marks,
+    rich: Vec<usize>,
+    counts: HashMap<String, VecDeque<usize>>,
+    units: HashMap<Option<String>, Vec<usize>>,
+    seen: HashMap<String, usize>,
+    meter: Option<String>,
+    first_token: FirstTokenCollector,
+}
+impl Collector {
+    /// One complete line, its newline included, that starts at `byte_start` of the file.
+    fn line(&mut self, raw: &[u8], byte_start: usize) -> Result<(), String> {
+        let end = byte_start + raw.len();
         static TAG_SCAN: LazyLock<AhoCorasick> = LazyLock::new(|| AhoCorasick::new(TAGS).unwrap());
         let scan_start = std::time::Instant::now();
         let selected = TAG_SCAN.is_match(raw);
@@ -466,16 +468,16 @@ fn reconcile(bytes: &[u8], first_token_only: bool) -> Result<(Vec<Record>, bool,
             if raw.windows(2).any(|pair| pair == b"\\u")
                 && !matches!(head_fields(raw), Some((_, _, false)))
                 && let Ok(value) = parse(String::from_utf8_lossy(raw).trim_matches(js_space))
-            { first_token.observe(&value); }
-            if first_token_only { continue; }
+            { self.first_token.observe(&value); }
+            if self.first_token_only { return Ok(()); }
             static HEAD_SCAN: LazyLock<AhoCorasick> =
                 LazyLock::new(|| AhoCorasick::new(HEAD_TAGS).unwrap());
             if HEAD_SCAN.is_match(raw)
                 && let Some((Some(mark), at, _)) = head_fields(raw)
             {
-                marks.push((byte_start, mark, at));
+                self.marks.push((byte_start, mark, at));
             }
-            continue;
+            return Ok(());
         }
         // from_utf8_lossy follows the maximal-subpart replacement rule; retain BOM.
         let utf8_start = std::time::Instant::now();
@@ -486,11 +488,11 @@ fn reconcile(bytes: &[u8], first_token_only: bool) -> Result<(Vec<Record>, bool,
         crate::trace::add(&crate::trace::JSON, parse_start);
         let Ok(value) = parsed else {
             // TTFT's reference trims JSONL boundaries; retain the usage parser's established BOM behavior.
-            if let Ok(value) = parse(line.trim_matches(js_space)) { first_token.observe(&value); }
-            continue;
+            if let Ok(value) = parse(line.trim_matches(js_space)) { self.first_token.observe(&value); }
+            return Ok(());
         };
-        first_token.observe(&value);
-        if first_token_only { continue; }
+        self.first_token.observe(&value);
+        if self.first_token_only { return Ok(()); }
         if !value.dict() {
             return Err(format!(
                 "'{}' object has no attribute 'get'",
@@ -498,11 +500,11 @@ fn reconcile(bytes: &[u8], first_token_only: bool) -> Result<(Vec<Record>, bool,
             ));
         }
         if let Some(mark) = value_mark(&value) {
-            marks.push((byte_start, mark, instant(value.get("timestamp"))));
+            self.marks.push((byte_start, mark, instant(value.get("timestamp"))));
         }
         let payload = value.get("payload");
         if !payload.dict() {
-            continue;
+            return Ok(());
         }
         let kind = value.get("type");
         let is_rich = kind.is("token_usage_record");
@@ -514,9 +516,9 @@ fn reconcile(bytes: &[u8], first_token_only: bool) -> Result<(Vec<Record>, bool,
             || kind.is("thread_settings_applied")
             || kind.is("event_msg") && payload.get("type").is("thread_settings_applied"))
         {
-            continue;
+            return Ok(());
         }
-        let index = records.len();
+        let index = self.records.len();
 
         let mut record = Record {
             value: V::Null,
@@ -540,88 +542,93 @@ fn reconcile(bytes: &[u8], first_token_only: bool) -> Result<(Vec<Record>, bool,
             let response = payload.get("response_id");
             if response.truthy() {
                 let key = format!("{}\0{}", thread.hash_key()?, response.hash_key()?);
-                if let Some(&previous) = seen.get(&key) {
-                    if !records[previous]
+                if let Some(&previous) = self.seen.get(&key) {
+                    if !self.records[previous]
                         .value
                         .get("payload")
                         .get("usage")
                         .equal(payload.get("usage"))
                     {
-                        records[previous].conflict = true;
+                        self.records[previous].conflict = true;
                     }
-                    records[previous].duplicates.push(record.evidence.clone());
+                    self.records[previous].duplicates.push(record.evidence.clone());
                     record.skip = true;
                 } else {
-                    seen.insert(key, index);
+                    self.seen.insert(key, index);
                 }
             }
-            rich.push(index);
+            self.rich.push(index);
         } else if is_count {
             let info = or_empty(payload.get("info"));
             dictionary(info)?;
             let current = unit_key(info.get("total_token_usage"));
-            record.repeated = current.is_some() && current == meter;
+            record.repeated = current.is_some() && current == self.meter;
             if current.is_some() {
-                meter = current;
+                self.meter = current;
             }
             if let Some(key) = pair_key(info.get("last_token_usage"), info.get("total_token_usage"))
             {
-                counts.entry(key).or_default().push_back(index);
+                self.counts.entry(key).or_default().push_back(index);
             }
-            units
+            self.units
                 .entry(unit_key(info.get("last_token_usage")))
                 .or_default()
                 .push(index);
         }
         record.value = value;
-        records.push(record);
+        self.records.push(record);
+        Ok(())
     }
-    for (position, &current) in rich.iter().enumerate() {
-        let payload = records[current].value.get("payload");
-        let key = pair_key(payload.get("usage"), payload.get("thread_token_usage"));
-        let mut count = None;
-        if let Some(matches) = key.and_then(|k| counts.get_mut(&k)) {
-            while matches.front().is_some_and(|&i| records[i].paired) {
-                matches.pop_front();
+    /// Pairs usage records with their counts, once every line is known.
+    fn finish(self) -> (Vec<Record>, bool, Marks, V) {
+        let Self { mut records, marks, rich, mut counts, units, first_token, .. } = self;
+        for (position, &current) in rich.iter().enumerate() {
+            let payload = records[current].value.get("payload");
+            let key = pair_key(payload.get("usage"), payload.get("thread_token_usage"));
+            let mut count = None;
+            if let Some(matches) = key.and_then(|k| counts.get_mut(&k)) {
+                while matches.front().is_some_and(|&i| records[i].paired) {
+                    matches.pop_front();
+                }
+                count = matches.pop_front();
             }
-            count = matches.pop_front();
-        }
-        if count.is_none() {
-            let previous = if position > 0 {
-                Some(rich[position - 1])
-            } else {
-                None
-            };
-            let following = rich.get(position + 1).copied().unwrap_or(records.len());
-            if let Some(candidates) = units.get(&unit_key(payload.get("usage"))) {
-                for &candidate in candidates {
-                    if records[candidate].paired
-                        || records[candidate].repeated
-                        || previous.is_some_and(|p| candidate <= p)
-                        || candidate >= following
-                    {
-                        continue;
-                    }
-                    if count.is_none_or(|best: usize| {
-                        candidate.abs_diff(current) < best.abs_diff(current)
-                    }) {
-                        count = Some(candidate);
+            if count.is_none() {
+                let previous = if position > 0 {
+                    Some(rich[position - 1])
+                } else {
+                    None
+                };
+                let following = rich.get(position + 1).copied().unwrap_or(records.len());
+                if let Some(candidates) = units.get(&unit_key(payload.get("usage"))) {
+                    for &candidate in candidates {
+                        if records[candidate].paired
+                            || records[candidate].repeated
+                            || previous.is_some_and(|p| candidate <= p)
+                            || candidate >= following
+                        {
+                            continue;
+                        }
+                        if count.is_none_or(|best: usize| {
+                            candidate.abs_diff(current) < best.abs_diff(current)
+                        }) {
+                            count = Some(candidate);
+                        }
                     }
                 }
             }
-        }
-        if let Some(count) = count {
-            records[count].paired = true;
-            if records[current].skip {
-                records[count].skip = true;
-                continue;
+            if let Some(count) = count {
+                records[count].paired = true;
+                if records[current].skip {
+                    records[count].skip = true;
+                    continue;
+                }
+                records[count].accounting = Some(current);
+                records[count].conflict = records[current].conflict;
+                records[current].skip = true;
             }
-            records[count].accounting = Some(current);
-            records[count].conflict = records[current].conflict;
-            records[current].skip = true;
         }
+        (records, !rich.is_empty(), marks, first_token.result())
     }
-    Ok((records, !rich.is_empty(), marks, first_token.result()))
 }
 fn canonical_ts(value: &V) -> V {
     // A 24-unit UTC millisecond timestamp is already the canonical spelling.
@@ -914,75 +921,131 @@ pub fn prepare_first_token(file: &str) -> Result<V, String> {
     let size = std::fs::metadata(&selected).map_err(|e| e.to_string())?.len();
     prepare_mode(&selected, size, false, true)
 }
+/// Bytes asked for in one read, whatever the unfinished line before them takes.
+const READ_SIZE: usize = 1 << 20;
+/// A line buffer above this is released after its file.
+const RETAINED_BUFFER: usize = 4 << 20;
 fn prepare_mode(file: &str, size: u64, validate: bool, first_token_only: bool) -> Result<V, String> {
     thread_local! {
-        static READ_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static LINE_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
-    READ_BUFFER.with(|buffer| {
+    LINE_BUFFER.with(|buffer| {
         let mut buffer = buffer.borrow_mut();
-        let result = prepare_buffered(file, size, validate, first_token_only, &mut buffer);
-        // Keep common files allocation-free without retaining an oversized file per lane.
-        if buffer.capacity() > 64 << 20 {
+        let result = prepare_buffered(file, size, validate, first_token_only, &mut buffer, READ_SIZE);
+        // Keep common files allocation-free without retaining an oversized line per lane.
+        if buffer.capacity() > RETAINED_BUFFER {
             *buffer = Vec::new();
         }
         result
     })
 }
-fn prepare_buffered(file: &str, size: u64, validate: bool, first_token_only: bool, buffer: &mut Vec<u8>) -> Result<V, String> {
-    let mut read = || -> std::io::Result<(usize, V)> {
-        let open_start = std::time::Instant::now();
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(0x08000000); // FILE_FLAG_SEQUENTIAL_SCAN
-        }
-        let mut reader: Box<dyn Read> = if crate::rollout_codec::compressed(file) {
-            crate::rollout_codec::reader(file, size)?
-        } else {
-            Box::new(options.open(file)?.take(size))
-        };
-        crate::trace::add(&crate::trace::OPEN, open_start);
-        let setup_start = std::time::Instant::now();
-        let mut used = 0usize;
-        let mut remaining = if crate::rollout_codec::compressed(file) {
-            u64::MAX
-        } else {
-            size
-        };
-        let mut sha = Sha256::new();
-        crate::trace::add(&crate::trace::SETUP, setup_start);
-        while remaining > 0 {
-            let wanted = remaining.min(1 << 20) as usize;
-            let end = used
-                .checked_add(wanted)
-                .ok_or_else(|| std::io::Error::other("source size exceeds address range"))?;
-            if buffer.len() < end {
-                buffer.resize(end, 0);
-            }
-            let read_start = std::time::Instant::now();
-            let count = match reader.read(&mut buffer[used..end]) {
-                Ok(count) => count,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            };
-            if count == 0 {
-                break;
-            }
-            crate::trace::add(&crate::trace::READ, read_start);
-            let hash_start = std::time::Instant::now();
-            sha.update(&buffer[used..used + count]);
-            crate::trace::add(&crate::trace::HASH, hash_start);
-            remaining -= count as u64;
-            used += count;
-        }
-        let hash_start = std::time::Instant::now();
-        let digest = V::from(format!("{:x}", sha.finalize()));
-        crate::trace::add(&crate::trace::HASH, hash_start);
-        Ok((used, digest))
+/// One pass over a source: its length and SHA-256, and what its complete lines hold.
+struct Scan {
+    bytes: usize,
+    sha256: V,
+    /// The first record that is not valid JSON.
+    invalid: Option<String>,
+    /// The collected lines, or the first one the usage rules reject.
+    collected: Result<Collector, String>,
+}
+/// Reads a rollout in `read_size` steps. Of its bytes it holds only the line being read: files reach gigabytes.
+/// It reads to the end whatever it finds, since a read error outranks every finding about the content.
+fn scan(
+    file: &str,
+    size: u64,
+    validate: bool,
+    first_token_only: bool,
+    buffer: &mut Vec<u8>,
+    read_size: usize,
+) -> std::io::Result<Scan> {
+    let open_start = std::time::Instant::now();
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x08000000); // FILE_FLAG_SEQUENTIAL_SCAN
+    }
+    let mut reader: Box<dyn Read> = if crate::rollout_codec::compressed(file) {
+        crate::rollout_codec::reader(file, size)?
+    } else {
+        Box::new(options.open(file)?.take(size))
     };
-    let (used, source_sha) = match read() {
+    crate::trace::add(&crate::trace::OPEN, open_start);
+    let setup_start = std::time::Instant::now();
+    let mut sha = Sha256::new();
+    let mut invalid = None;
+    let mut collected = Ok(Collector { first_token_only, ..Collector::default() });
+    crate::trace::add(&crate::trace::SETUP, setup_start);
+    // `buffer[..filled]` is the unfinished line, which starts at `offset` of the file.
+    let (mut offset, mut filled) = (0usize, 0usize);
+    // A plain source ends at `size`; only the decoder knows the length of a compressed one.
+    let mut remaining = if crate::rollout_codec::compressed(file) { u64::MAX } else { size };
+    while remaining > 0 {
+        let end = filled + remaining.min(read_size as u64) as usize;
+        if buffer.len() < end {
+            buffer.resize(end, 0);
+        }
+        let read_start = std::time::Instant::now();
+        let count = match reader.read(&mut buffer[filled..end]) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        crate::trace::add(&crate::trace::READ, read_start);
+        if count == 0 {
+            break;
+        }
+        remaining -= count as u64;
+        let unscanned = filled;
+        filled += count;
+        let hash_start = std::time::Instant::now();
+        sha.update(&buffer[unscanned..filled]);
+        crate::trace::add(&crate::trace::HASH, hash_start);
+        let reconcile_start = std::time::Instant::now();
+        let mut line_start = 0;
+        for newline in memchr::memchr_iter(b'\n', &buffer[unscanned..filled]) {
+            let line_end = unscanned + newline + 1;
+            let (raw, at) = (&buffer[line_start..line_end], offset + line_start);
+            line_start = line_end;
+            // Records are validated in this read instead of a separate pass over the whole file.
+            if invalid.is_none() && !crate::jsonl::valid_record(&raw[..raw.len() - 1]) {
+                invalid = Some(crate::jsonl::invalid_record_message(file, at));
+            }
+            // Both modes refuse the whole file for an invalid record; an ordinary read keeps its valid lines.
+            if invalid.is_some() && (validate || first_token_only) {
+                continue;
+            }
+            if let Ok(collector) = &mut collected
+                && let Err(message) = collector.line(raw, at)
+            {
+                collected = Err(message);
+            }
+        }
+        if line_start > 0 {
+            buffer.copy_within(line_start..filled, 0);
+            offset += line_start;
+            filled -= line_start;
+        }
+        crate::trace::add(&crate::trace::RECONCILE, reconcile_start);
+    }
+    // A last line without its newline is never collected; a validated file may end with one only if it parses.
+    if validate && invalid.is_none() && !crate::jsonl::valid_record(&buffer[..filled]) {
+        invalid = Some(crate::jsonl::incomplete_record_message(file));
+    }
+    Ok(Scan { bytes: offset + filled, sha256: V::from(format!("{:x}", sha.finalize())), invalid, collected })
+}
+fn prepare_buffered(
+    file: &str,
+    size: u64,
+    validate: bool,
+    first_token_only: bool,
+    buffer: &mut Vec<u8>,
+    read_size: usize,
+) -> Result<V, String> {
+    // First-token reads check only complete lines and fail with the plain message.
+    let validate = !first_token_only && (validate || crate::rollout_codec::compressed(file));
+    let source = match scan(file, size, validate, first_token_only, buffer, read_size) {
         Ok(result) => result,
         Err(e) => {
             let (code, errno) = match e.kind() {
@@ -1013,26 +1076,22 @@ fn prepare_buffered(file: &str, size: u64, validate: bool, first_token_only: boo
             ]));
         }
     };
-    let bytes = &buffer[..used];
-    // A queued file is validated in this read instead of a separate pass over the whole file.
-    if !first_token_only && (validate || crate::rollout_codec::compressed(file))
-        && let Some(message) = crate::jsonl::invalid(file, bytes)
-    {
-        return Ok(obj([
-            ("kind", V::from("read_error")),
-            ("errno", V::Num(if cfg!(windows) { -4071.0 } else { -22.0 })),
-            ("message", V::from(message)),
-            ("code", V::from("EINVAL")),
-        ]));
+    if let Some(message) = &source.invalid {
+        if first_token_only {
+            return Err(message.clone());
+        }
+        if validate {
+            return Ok(obj([
+                ("kind", V::from("read_error")),
+                ("errno", V::Num(if cfg!(windows) { -4071.0 } else { -22.0 })),
+                ("message", V::from(message.as_str())),
+                ("code", V::from("EINVAL")),
+            ]));
+        }
     }
-    let complete = &bytes[..bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)];
-    let first_token_valid = if !first_token_only && (validate || crate::rollout_codec::compressed(file)) {
-        None
-    } else { crate::jsonl::invalid(file, complete) };
-    if first_token_only && let Some(message) = &first_token_valid { return Err(message.clone()); }
     let reconcile_start = std::time::Instant::now();
-    let (records, has_rich, marks, first_token) = reconcile(bytes, first_token_only)?;
-    let first_token = if first_token_valid.is_none() { first_token } else { V::Null };
+    let (records, has_rich, marks, first_token) = source.collected?.finish();
+    let first_token = if source.invalid.is_none() { first_token } else { V::Null };
     if first_token_only {
         return Ok(obj([("kind", V::from("ok")), ("parse", obj([("firstToken", first_token)]))]));
     }
@@ -1394,8 +1453,8 @@ fn prepare_buffered(file: &str, size: u64, validate: bool, first_token_only: boo
         (
             "source",
             obj([
-                ("sha256", source_sha),
-                ("byteLength", n(bytes.len())),
+                ("sha256", source.sha256),
+                ("byteLength", n(source.bytes)),
                 ("scope", V::from("file-prefix")),
             ]),
         ),
@@ -1526,5 +1585,127 @@ mod tests {
             let result = prepare(&path, u64::MAX, false).unwrap();
             assert!(result.get("kind").is("ok"));
         }
+    }
+    fn outcome(file: &str, size: u64, validate: bool, first_token_only: bool, read_size: usize) -> String {
+        thread_local! {
+            // Shared by every read of a test, like the buffer of a parser thread.
+            static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
+        match BUFFER.with(|buffer| prepare_buffered(file, size, validate, first_token_only, &mut buffer.borrow_mut(), read_size)) {
+            Ok(value) => value.json(),
+            Err(message) => format!("refused: {message}"),
+        }
+    }
+    /// A source of its own for one test, removed with it.
+    struct Source(std::path::PathBuf);
+    impl Source {
+        fn new(name: &str, bytes: &[u8]) -> Self {
+            let path = std::env::temp_dir().join(format!("tokenatlas-parse-{}-{name}", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            Self(path)
+        }
+        fn file(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+        fn size(&self) -> u64 {
+            std::fs::metadata(&self.0).unwrap().len()
+        }
+        fn run(&self, validate: bool, first_token_only: bool) -> String {
+            let whole = outcome(self.file(), self.size(), validate, first_token_only, READ_SIZE);
+            assert_eq!(outcome(self.file(), self.size(), validate, first_token_only, 3), whole);
+            whole
+        }
+    }
+    impl Drop for Source {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    #[test]
+    fn the_read_size_never_changes_a_result() {
+        let golden = format!("{}/tests/golden", env!("CARGO_MANIFEST_DIR"));
+        let mut files = 0;
+        for directory in [golden.clone(), format!("{golden}/errors")] {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_none_or(|kind| kind != "jsonl") {
+                    continue;
+                }
+                files += 1;
+                let (file, length) = (path.to_str().unwrap(), std::fs::metadata(&path).unwrap().len());
+                for size in [length + 1, length, length.saturating_sub(1), length / 2, 0] {
+                    for (validate, first_token_only) in [(false, false), (true, false), (false, true)] {
+                        // One read holds the whole golden file; the others cut its lines everywhere.
+                        let whole = outcome(file, size, validate, first_token_only, READ_SIZE);
+                        for read_size in [1, 7, 64] {
+                            assert_eq!(outcome(file, size, validate, first_token_only, read_size), whole, "{file} {size} {read_size}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(files >= 18);
+    }
+    #[test]
+    fn a_long_file_is_read_through_a_short_buffer() {
+        let usage = std::fs::read(format!("{}/tests/golden/usage.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let filler = |bytes: usize| format!("{{\"type\":\"other\",\"text\":\"{}\"}}\n", "x".repeat(bytes)).into_bytes();
+        let events = |result: &V| match result.get("parse").get("events") {
+            V::Arr(events) => events.len(),
+            _ => panic!("missing events"),
+        };
+        let alone = Source::new("usage.jsonl", &usage);
+        let expected = events(&prepare(alone.file(), alone.size(), true).unwrap());
+        assert!(expected > 0);
+        // Eight reads of short lines, then one line of three reads: the buffer holds a line, never the file.
+        for (name, before, line) in [("short.jsonl", filler(1000).repeat(8 * 1024), 2000), ("line.jsonl", filler(3 * READ_SIZE), 3 * READ_SIZE + 2000)] {
+            let bytes = [before.as_slice(), &usage].concat();
+            let (source, mut buffer) = (Source::new(name, &bytes), Vec::new());
+            let result = prepare_buffered(source.file(), source.size(), true, false, &mut buffer, READ_SIZE).unwrap();
+            assert!(buffer.len() <= line + READ_SIZE, "{name}: {}", buffer.len());
+            assert_eq!(events(&result), expected);
+            let evidence = result.get("parse").get("evidence").get("source");
+            assert_eq!(evidence.get("byteLength"), &n(bytes.len()));
+            assert_eq!(evidence.get("sha256"), &hash(&bytes));
+        }
+    }
+    #[test]
+    fn findings_keep_their_order() {
+        // A record the usage rules reject, then one that is not JSON: validation speaks first.
+        let both = Source::new("both.jsonl", b"[\"turn_context\"]\n{bad\n");
+        assert!(both.run(true, false).contains("at byte 17"));
+        assert_eq!(both.run(false, false), "refused: 'list' object has no attribute 'get'");
+        assert!(both.run(false, true).starts_with("refused: Invalid JSONL record in "));
+        // An unfinished last line refuses a validated file only; it counts in the source either way.
+        let tail = Source::new("tail.jsonl", b"{\"a\":1}\n{\"b\":");
+        assert!(tail.run(true, false).contains("Accepted archive contains an incomplete JSONL record"));
+        assert!(tail.run(false, false).contains("\"byteLength\":13"));
+        assert!(tail.run(false, true).contains("\"turns\":[]"));
+        // The same last line, complete but for its newline, is accepted.
+        assert!(Source::new("open.jsonl", b"{\"a\":1}\n{\"b\":2}").run(true, false).contains("\"byteLength\":15"));
+    }
+    #[test]
+    fn compressed_sources_match_plain_ones_and_read_errors_come_first() {
+        let usage = std::fs::read(format!("{}/tests/golden/usage.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let encoded = |name: &str, bytes: &[u8]| {
+            let (plain, target) = (Source::new(name, bytes), Source::new(&format!("{name}.zst"), b""));
+            std::fs::remove_file(&target.0).unwrap();
+            crate::rollout_codec::encode(plain.file(), &target.0).unwrap();
+            (plain, target)
+        };
+        let (plain, compressed) = encoded("codec.jsonl", &usage);
+        assert_eq!(compressed.run(false, false), plain.run(true, false));
+        // Two frames in one archive are one source, also when a line crosses from one to the other.
+        let (cut, frames) = (usage.len() / 2, Source::new("frames.jsonl.zst", b""));
+        let (_first, head) = encoded("head.jsonl", &usage[..cut]);
+        let (_second, rest) = encoded("rest.jsonl", &usage[cut..]);
+        std::fs::write(&frames.0, [std::fs::read(&head.0).unwrap(), std::fs::read(&rest.0).unwrap()].concat()).unwrap();
+        assert_eq!(frames.run(false, false), plain.run(true, false));
+        // The damaged end of the archive is reported, not the invalid record read before it.
+        let (_, broken) = encoded("broken.jsonl", b"{bad\n{\"a\":1}\n");
+        assert!(broken.run(false, false).contains("Invalid JSONL record"));
+        let bytes = std::fs::read(&broken.0).unwrap();
+        std::fs::write(&broken.0, &bytes[..bytes.len() - 2]).unwrap();
+        assert!(broken.run(false, false).contains("Cannot decode Zstandard rollout"));
     }
 }
