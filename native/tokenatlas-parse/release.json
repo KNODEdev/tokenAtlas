@@ -1,7 +1,7 @@
 {
-  "source_hash": "0ab55c4340b9f467b6301b09ef0022a6aa3ba4d27f6e268d0cd7b7f3dafee536",
-  "tag": "parser-0ab55c4340b9",
+  "source_hash": "4fefd93222f33cec676dda4de71f87b0447776d22c5b085f470e860b6d05bf6b",
+  "tag": "parser-4fefd93222f3",
   "repo": "KNODEdev/tokenAtlas",
   "asset": "tokenatlas-parse-windows-x64.exe",
-  "sha256": "0c146478744f71cb6f3fb0b7092e0dc4ac84e24064a6a13b59cfcf113e58246f"
+  "sha256": "f80fbdfcdfe6ca4e0b301ba1dc8266fa68d7e8e6277f5ef51520878ac8bc87bb"
 }
