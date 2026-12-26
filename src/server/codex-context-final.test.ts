@@ -13,6 +13,9 @@ import {dataVersion} from "./data-version";
 import {medianApi} from "./plan-capacity-statistics";
 import {admit,type Candidate} from "./plan-capacity-candidates";
 import type {TokenRates} from "./plan-capacity-contracts";
+import {codexOwnedRanges} from "./window-usage-events";
+import {normEraKey} from "./eras";
+import type {AccountResolver} from "./account-resolver";
 const opened:ReturnType<typeof contextDetailsFixture>[]=[];
 afterEach(()=>{for(const f of opened.splice(0))f.db.close();});
 const fixture=(included=false,configure?:Parameters<typeof contextDetailsFixture>[1])=>{const f=contextDetailsFixture(included,configure);opened.push(f);return f;};
@@ -27,6 +30,12 @@ test("final window projection keeps joint/API-only/funded populations and exact 
  expect(result.sums.readings.map((r,i)=>r.usage.api_standard-f.sums.readings[i]!.usage.api_standard)).toEqual([0,0,1,2,2,2,2]);
  expect(result.sums.cycle.usage.tokens).toBe(f.sums.cycle.usage.tokens);
  expect(f.db.query("SELECT * FROM window_usage").all()).toEqual(before);
+});
+test("the read plan of a pool covers its account and an account declared under the pool's own name",()=>{
+ const f=fixture(),{source}=f.db.query("SELECT source FROM codex_price_ledger_copies WHERE source IS NOT NULL LIMIT 1").get() as {source:string};
+ const plan=(_provider:string,account:string)=>({ranges:account==="team"?[{source:normEraKey(source),from:1,until:2}]:account==="team::business"?[{source:normEraKey(source),from:5,until:6}]:[]});
+ const owned=(account:string)=>codexOwnedRanges(f.db,{plan} as unknown as AccountResolver,account)?.map(range=>[range.from,range.until]);
+ expect(owned("team")).toEqual([[1,2]]);expect(owned("team::business")).toEqual([[1,2],[5,6]]);expect(owned("codex-unassigned")).toBeUndefined();
 });
 test("already included premium is never added twice",()=>{
  const f=fixture(true),result=compute(f);

@@ -17,9 +17,10 @@ import { TOKEN_BUCKETS } from "./subscription-accounting-adapters";
 /**
  * Where and when calls can belong to `owner`: the ranges of the account's read plan (exactly the instants its
  * periods give it, per source) with the ledger's spellings of each source. A business pool (`::business`) is its
- * account's calls in business credits. Undefined reads every source (the pool of calls no period owns).
+ * account's calls in business credits; an account declared under such a name keeps its own ranges too. Undefined
+ * reads every source (the pool of calls no period owns). Readers still check each call's owner.
  */
-function codexOwnedRanges(db: Database, resolver: AccountResolver, owner: string): CodexEventFilter["owned"] {
+export function codexOwnedRanges(db: Database, resolver: AccountResolver, owner: string): CodexEventFilter["owned"] {
   const account = owner.replace(/::business$/, "");
   if (account === "codex-unassigned") return undefined;
   const spellings = new Map<string, string[]>();
@@ -27,8 +28,8 @@ function codexOwnedRanges(db: Database, resolver: AccountResolver, owner: string
     const key = normEraKey(source);
     spellings.set(key, [...spellings.get(key) ?? [], source]);
   }
-  return resolver.plan("codex", account).ranges.map(range => ({ sources: spellings.get(range.source) ?? [], from: range.from, until: range.until }))
-    .filter(range => range.sources.length);
+  return [...new Set([account, owner])].flatMap(name => resolver.plan("codex", name).ranges)
+    .map(range => ({ sources: spellings.get(range.source) ?? [], from: range.from, until: range.until })).filter(range => range.sources.length);
 }
 
 /** The account's canonical calls of `[start, end)` in cohorts that span none of `cuts` nor a bound of its own ranges. */

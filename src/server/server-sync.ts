@@ -153,7 +153,18 @@ export let activeSyncCompletion: Promise<SyncRunResult | null> | null = null;
 // files in place).
 let standaloneMirror: Promise<void> | null = null;
 
-/** The running sync process, so the user's Pause can stop it (TALK-001 D12). */
+/** Work in flight that uses a server's database connection; the connection closes only after it settles. */
+const contextWork = new WeakMap<AppContext, Set<Promise<unknown>>>();
+
+export function trackContextWork<T>(ctx: AppContext, work: Promise<T>): Promise<T> {
+  const open = contextWork.get(ctx) ?? new Set<Promise<unknown>>();
+  contextWork.set(ctx, open);
+  const tracked: Promise<T> = work.finally(() => { open.delete(tracked); });
+  open.add(tracked);
+  return tracked;
+}
+
+/** The running sync process, so the user's Pause or a closing server can stop it (TALK-001 D12). */
 let activeSyncChild: { child: ReturnType<typeof Bun.spawn>; stoppedForPause: boolean } | null = null;
 
 /**
@@ -203,6 +214,24 @@ export function stopSyncForPause(): boolean {
   if (process.platform === "win32") Bun.spawn(["taskkill", "/pid", String(active.child.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true });
   else active.child.kill();
   return true;
+}
+
+/**
+ * For a closing server: no run starts from now on, and its running one is stopped the way Pause stops it. The next
+ * start settles the interrupted run and reads what is still queued. Resolves once nothing uses the server's
+ * connection; null when nothing does already.
+ */
+export function stopSyncForShutdown(ctx: AppContext): Promise<void> | null {
+  ctx.closing = true;
+  const work = contextWork.get(ctx);
+  if (!work?.size) return null;
+  if (activeSyncCompletion && work.has(activeSyncCompletion)) stopSyncForPause();
+  return (async () => {
+    while (work.size) {
+      for (const outcome of await Promise.allSettled([...work]))
+        if (outcome.status === "rejected") console.error("[tokenAtlas sync] failed while the server was closing:", outcome.reason);
+    }
+  })();
 }
 
 export type SyncProcessRunner = (
@@ -284,6 +313,7 @@ export function startSyncCompletion(
   meters?:"archive",
   bootstrapRecoveryId?:string
 ): Promise<SyncRunResult | null> | null {
+  if (ctx?.closing) return null;
   if (ctx && !contextHistoryAccess(ctx)) return null;
   if (activeSyncCompletion) return activeSyncCompletion;
   if (awaitingLocations || getRemapState().running) return null;
@@ -329,8 +359,11 @@ export function startSyncCompletion(
         const notWithinMs = trigger === "auto" && Number.isFinite(probeMinutes) && probeMinutes > 0 ? probeMinutes * 60_000 : 0;
         const register = new ProgressRegistry(progressDirectory(dbPath));
         try {
-          for (const readingVendor of readingVendors) await ctx?.refreshLiveReadings?.(readingVendor, (completed, total) =>
-            register.report("sync", "readings", "Reading current account limits", "sources", completed, total), notWithinMs);
+          for (const readingVendor of readingVendors) {
+            if (ctx?.closing) break;
+            await ctx?.refreshLiveReadings?.(readingVendor, (completed, total) =>
+              register.report("sync", "readings", "Reading current account limits", "sources", completed, total), notWithinMs);
+          }
         } finally { register.end("sync"); }
       }
       initial.progress = { phase: "scan", startedAt: new Date().toISOString(), completed: 0, total: 0 };
@@ -341,8 +374,8 @@ export function startSyncCompletion(
         Object.assign(syncState, { ...syncStateFromRun(new SyncStore(ctx.sqlite).latestRun(), readSyncRevisions(ctx.sqlite)), running: false });
         return null;
       }
-      // Pause pressed while the limits were being read.
-      if (importPaused()) {
+      // Pause pressed, or the server closed, while the limits were being read.
+      if (ctx?.closing || importPaused()) {
         Object.assign(syncState, { running: false });
         return null;
       }
@@ -360,6 +393,11 @@ export function startSyncCompletion(
       return result;
     },
     async (error): Promise<SyncRunResult | null> => {
+      if (ctx?.closing) {
+        // Stopped by the shutdown: the next start settles the interrupted run, as after a crash.
+        Object.assign(syncState, { running: false });
+        return null;
+      }
       if (error instanceof SyncPausedError) {
         // The stopped process left its run marked as running and maybe a first fill half-published;
         // both are settled now, as the next start would, before the import reads as paused.
@@ -386,19 +424,24 @@ export function startSyncCompletion(
       return failedRun;
     }
   );
-  const tracked = completion.finally(() => {
+  const settled = completion.finally(() => {
     if (activeSyncCompletion === tracked) {
       activeSyncCompletion = null;
     }
   });
+  const tracked = ctx ? trackContextWork(ctx, settled) : settled;
   activeSyncCompletion = tracked;
   return tracked;
 }
 
 const sourceRebuilds=new WeakSet<Database>();
 
-export async function advanceAnalysisRebuildSources(ctx:AppContext):Promise<void> {
-  if(!contextAccess(ctx,"localHistory"))return;
+export function advanceAnalysisRebuildSources(ctx:AppContext):Promise<void> {
+  return trackContextWork(ctx,advanceRebuildSources(ctx));
+}
+
+async function advanceRebuildSources(ctx:AppContext):Promise<void> {
+  if(ctx.closing || !contextAccess(ctx,"localHistory"))return;
   if(sourceRebuilds.has(ctx.sqlite) || activeSyncCompletion || getRemapState().running)return;
   const job=analysisRebuildStatus(ctx.sqlite);
   if(!job || job.phase!=="sources" || (job.state!=="queued" && job.state!=="running"))return;
@@ -413,8 +456,8 @@ export async function advanceAnalysisRebuildSources(ctx:AppContext):Promise<void
     // Another process may still own an older sync after an application restart.
     if(result && result.rebuildGeneration!==job.generation)return;
     if(!result) {
-      // Stopped by Pause: not a failure; the source pass starts again on Resume.
-      if(importPaused()) { updateAnalysisRebuild(ctx.sqlite,job.generation,{state:"queued"}); return; }
+      // Stopped by Pause or a closing server: not a failure; the source pass starts again on Resume or the next start.
+      if(ctx.closing || importPaused()) { updateAnalysisRebuild(ctx.sqlite,job.generation,{state:"queued"}); return; }
       throw new Error("Source verification failed");
     }
     const warnings=result.vendors.flatMap(v=> {

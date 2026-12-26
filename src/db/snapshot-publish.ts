@@ -13,6 +13,7 @@ import { syncFile, renamePublicationFile, establishDurablePair } from "./snapsho
 import { confirmPublishedSnapshot } from "./snapshot-validation";
 import { backupSnapshotDatabase } from "./snapshot-backup";
 import { copySnapshotDatabaseFile } from "./snapshot-copy-file";
+import { compactSnapshotStorage } from "./snapshot-storage";
 
 function resultFromCandidate(
   candidate: AtlasSnapshotCandidate,
@@ -199,6 +200,7 @@ export function publishAtlasSnapshot(options: PublishAtlasSnapshotOptions): Atla
       }
       options.onProgress?.({ phase: "snapshot-retention" });
       retainNewestValidatedSnapshots(poolPath, currentSchemaVersion, id, options.failpoints);
+      (options.compactStorage ?? compactSnapshotStorage)(databasePath);
       return createdResult(false);
     } catch (error) {
       if (error instanceof AtlasPublicationLeaseLostError) {

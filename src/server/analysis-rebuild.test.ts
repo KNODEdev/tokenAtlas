@@ -10,9 +10,11 @@ import { advanceRebuildReadiness, analysisRebuildStatus, queueAnalysisRebuild, R
 import { startAnalysisMaintenance } from "./analysis-maintenance";
 import {buildEraIndex} from "./eras";
 import {type AppContext,advanceAnalysisRebuildSources} from "./api";
+import { stopSyncForShutdown } from "./server-sync";
 import {type SyncRunResult} from "../sync/contracts";
 import { prepareProbeReaderFixture } from "./probe-reader.fixture";
 import { writeRebuildStatusJson } from "../db/rebuild-status";
+import { confirmLocalHistory } from "../sync/test-support";
 
 const now=new Date("2026-09-16T12:00:00Z");
 function fixture(file=":memory:") {
@@ -90,6 +92,22 @@ for (const failurePhase of ["readings", "runner"] as const) test(`a ${failurePha
   }finally{db.close();}
 });
 
+test("a server closing during the source pass leaves the rebuild queued for the next start",async()=>{
+  const db=fixture(),ctx=context(db,":memory:");
+  const job=queueAnalysisRebuild(db,"week",now,true);
+  const started=Promise.withResolvers<void>(),run=Promise.withResolvers<SyncRunResult>();
+  ctx.syncRunner=()=>{started.resolve();return run.promise;};
+  try {
+    const pass=advanceAnalysisRebuildSources(ctx);
+    await started.promise;
+    const stopped=stopSyncForShutdown(ctx)!;
+    run.reject(new Error("stopped"));
+    await stopped;
+    expect(analysisRebuildStatus(db)).toMatchObject({generation:job.generation,state:"queued",phase:"sources",error:null});
+    await pass;
+  }finally{db.close();}
+});
+
 test("an unrelated sync surviving restart cannot satisfy source verification",async()=>{
   const db=fixture(),ctx=context(db,":memory:");const job=queueAnalysisRebuild(db,"week",now,true);
   let calls=0;
@@ -120,7 +138,7 @@ test("resuming a failed report preserves its generation, completed work and sour
 
 test("required offline sources block summaries durably and resume in the same generation",async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"atlas-rebuild-offline-")),file=path.join(root,"test.sqlite");
-  let db=fixture(file),offline=true;
+  let db=fixture(file),offline=true;confirmLocalHistory(file);
   const runner:NonNullable<AppContext["syncRunner"]>=async(_root,_file,request)=>({
     runId:"source-check",scope:{kind:"all"},mode:"incremental",status:"success",rebuildGeneration:request.rebuildGeneration,
     changedConfigDomains:[],vendors:[{vendor:"claude",status:"success",diagnostics:{

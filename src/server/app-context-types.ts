@@ -40,6 +40,8 @@ export interface AppContext {
   cloudSessions?: ReturnType<typeof import("./claude-cloud-maintenance").startClaudeCloudMaintenance>;
   waitForBackgroundWriters?: () => Promise<void>;
   databaseRelocating?: boolean;
+  /** Set once the server starts closing: no new sync run may start on this context. */
+  closing?: boolean;
   relocateDatabase?: (destination: string) => void;
   /** Settings → move archive (`archive-move.ts`); present only under the supervisor that performs the switch. */
   archiveMove?: import("./archive-move").ArchiveMove;

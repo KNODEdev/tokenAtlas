@@ -101,6 +101,18 @@ test("every analytical view reads stored rows, is a stored window view, or names
     expect(DATA_VIEWS[route]?.direct).toBe(true);
 });
 
+test("closing while an answer is computed clears its timeout, which would keep the process alive", async () => {
+  const { ctx, close } = fixture(), read = reader(new FakeWorker());
+  const timers = spyOn(globalThis, "setTimeout"), cleared = spyOn(globalThis, "clearTimeout");
+  try {
+    expect((await read(ctx, new Request(url))).status).toBe(202);
+    const index = timers.mock.calls.findIndex(([, delay]) => delay === 600_000);
+    expect(index).toBeGreaterThanOrEqual(0);
+    await read.close();
+    expect(cleared.mock.calls.map(([handle]) => handle)).toContain(timers.mock.results[index]!.value as ReturnType<typeof setTimeout>);
+  } finally { timers.mockRestore(); cleared.mockRestore(); await read.close(); close(); }
+});
+
 test("the first request is a preparation receipt; one job serves every request until it answers", async () => {
   const { ctx, close } = fixture(), worker = new FakeWorker(), read = reader(worker);
   try {
@@ -327,6 +339,50 @@ test("analysis pool returns retired idle slots to a later burst without interrup
     for (let i = 3; i < 6; i++) await read(ctx, new Request(`${url}&scope=${i}`));
     expect(workers).toHaveLength(5);
     for (const worker of workers.slice(2)) worker.reply({ report: envelope({ totals: { calls: 1 } }) });
+    await read.whenIdle();
+  } finally { await read.close(); close(); }
+});
+
+test("two heavy reports run at once; the third waits for one of them and a light screen does not", async () => {
+  const { ctx, close } = fixture(), workers: FakeWorker[] = [];
+  const read = createDataRead(() => { const worker = new FakeWorker(); workers.push(worker); return worker as unknown as Worker; });
+  const started = () => workers.map(worker => worker.work.map(work => work.request.url.split("?")[0]));
+  const finish = (worker: number) => workers[worker]!.reply({ report: envelope({ totals: { calls: 1 } }) });
+  try {
+    for (const path of ["/api/planhealth", "/api/source-health", "/api/history-coverage", "/api/health"])
+      expect((await read(ctx, new Request(`http://local${path}`))).status).toBe(202);
+    expect(started()).toEqual([["/api/planhealth"], ["/api/source-health"], ["/api/health"]]);
+    // The light screen's worker is free again, but two heavy reports still run.
+    finish(2);
+    expect(started()).toEqual([["/api/planhealth"], ["/api/source-health"], ["/api/health"]]);
+    finish(0);
+    expect(started()).toEqual([["/api/planhealth", "/api/history-coverage"], ["/api/source-health"], ["/api/health"]]);
+    for (let worker = 0; worker < workers.length; worker++) finish(worker);
+    await read.whenIdle();
+  } finally { await read.close(); close(); }
+});
+
+test("a background refresh held by the heavy limit goes ahead once its answer is evicted and a caller waits", async () => {
+  const { ctx, sqlite, close } = fixture(), workers: FakeWorker[] = [], memory = new ResponseMemoryBudget();
+  const read = createDataRead(() => { const worker = new FakeWorker(); workers.push(worker); return worker as unknown as Worker; }, { memory });
+  const get = (path: string) => read(ctx, new Request(`http://local${path}`));
+  const report = { report: envelope({ totals: { calls: 1 } }) }, computing = () => workers[0]!.work.at(-1)?.request.url;
+  try {
+    await get("/api/source-health"); workers[0]!.reply(report);
+    await get("/api/planhealth"); await get("/api/history-coverage");
+    sqlite.exec("UPDATE sync_revisions SET data_revision=2");
+    expect((await get("/api/source-health")).headers.get("X-Analysis")).toBe("stale");
+    // Another reply takes the whole budget, and one more heavy report is asked for before the caller returns.
+    memory.retain({}, memory.limit, () => {});
+    await get("/api/planhealth?view=other");
+    const waiting = get("/api/source-health");
+    await settle();
+    workers[0]!.reply(report);
+    expect(computing()).toStartWith("/api/source-health");
+    workers[0]!.reply(report);
+    expect((await waiting).status).toBe(200);
+    expect(computing()).toStartWith("/api/planhealth?view=other");
+    for (const worker of workers) worker.reply(report);
     await read.whenIdle();
   } finally { await read.close(); close(); }
 });

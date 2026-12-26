@@ -3,10 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { archiveMoveStateDirectory, createArchiveMove, validateArchiveMoveDestination } from "./archive-move";
+import { childErrors } from "../test-output";
 
 async function run(script: string, env: Record<string, string | undefined>) {
   const proc = Bun.spawn([process.execPath, script], { cwd: process.cwd(), env, stdout: "pipe", stderr: "pipe" });
-  const [exit, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  const [exit, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), childErrors(proc.stderr)]);
   return { exit, stdout: stdout.trim(), stderr };
 }
 

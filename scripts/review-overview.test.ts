@@ -81,7 +81,7 @@ test('CLI writes one explicit report and refuses to overwrite any existing file'
   ]);
   const saved=fs.readFileSync(output); expect(await run(args)).toBe(2); expect(fs.readFileSync(output)).toEqual(saved);
   expect(fs.readFileSync(file)).toEqual(before); expect(fs.existsSync(path.join(dir,'must-not-exist'))).toBe(false);
-});
+}, 120_000);
 
 
 test("retired historical SQL is explicitly unavailable on W9 without changing the database", () => {

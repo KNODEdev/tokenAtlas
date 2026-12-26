@@ -148,11 +148,19 @@ function issueOf(status: number, error: string): ActivityIssueReason {
 }
 
 type WorkerMessage = { report?: AnalysisReport; snapshot?: AnalysisSnapshot; error?: string; pending?: boolean; clientStatus?: 400 };
-interface Job { key: string; work: DataWork; background: boolean; first: boolean; prefill: boolean; finish(message: WorkerMessage | null): void }
+interface Job { key: string; work: DataWork; background: boolean; first: boolean; prefill: boolean; heavy: boolean;
+  timeout?: ReturnType<typeof setTimeout>; finish(message: WorkerMessage | null): void }
 /** Requests a prefill step checks at most before it yields the thread. */
 const PREFILL_CHECKS = 200;
 /** Workers computing answers at once: a long one does not hold every other screen. The prefill uses one of them. */
 const WORKERS = 3;
+/**
+ * The reports that take up to a gigabyte while they are built, or many seconds. At most `HEAVY_WORKERS` of them run
+ * at once, whoever asked: it bounds the server's memory and leaves a worker to the screens that build in moments.
+ */
+const HEAVY_REPORTS: ReadonlySet<string> = new Set(["/api/codex-accounting", "/api/subscription-accounting",
+  "/api/history-coverage", "/api/planhealth", "/api/source-health"]);
+const HEAVY_WORKERS = 2;
 /**
  * The least time between two prefill passes over answers that already exist. Readings and imports mark the open
  * windows every few minutes, in bursts; a stale answer is served at once and recomputed when it is read, so
@@ -197,15 +205,19 @@ export function createDataRead(workerFactory = createDataReadWorker,
 
   /** Starts queued jobs on free workers: a screen's window rail first, then other requests, then background refreshes, then prefill. */
   const dispatch = () => {
+    const rank = (job: Job) => job.prefill ? 3 : job.background ? 2 : job.first ? 0 : 1;
     while (queue.length && !stopped && (options.canStart?.() ?? true)) {
+      const heavyAllowed = [...busy.values()].filter(job => job.heavy).length < HEAVY_WORKERS;
+      let index = -1;
+      for (const [i, job] of queue.entries())
+        if ((heavyAllowed || !job.heavy) && (index < 0 || rank(job) < rank(queue[index]!))) index = i;
+      // Only heavy reports wait, and a running one starts the next when it ends.
+      if (index < 0) return;
       let thread = idle.pop();
       if (!thread) {
         if (started >= poolSize) return;
         started++; thread = workerFactory();
       }
-      const rank = (job: Job) => job.prefill ? 3 : job.background ? 2 : job.first ? 0 : 1;
-      let index = 0;
-      for (let i = 1; i < queue.length; i++) if (rank(queue[i]!) < rank(queue[index]!)) index = i;
       const job = queue.splice(index, 1)[0]!;
       run(thread, job);
     }
@@ -213,13 +225,13 @@ export function createDataRead(workerFactory = createDataReadWorker,
   const run = (thread: Worker, job: Job) => {
     busy.set(thread, job);
     const finish = (message: WorkerMessage | null, broken: boolean) => {
-      clearTimeout(timeout); thread.onmessage = null; thread.onerror = null;
+      clearTimeout(job.timeout); thread.onmessage = null; thread.onerror = null;
       if (!busy.delete(thread)) return;
       if (broken || stopped) { thread.terminate(); started--; } else idle.push(thread);
       job.finish(message);
       dispatch();
     };
-    const timeout = setTimeout(() => finish(null, true), 600_000);
+    job.timeout = setTimeout(() => finish(null, true), 600_000);
     thread.onmessage = (event: MessageEvent<WorkerMessage>) => finish(event.data, false);
     thread.onerror = () => finish(null, true);
     try { thread.postMessage(job.work); } catch { finish(null, true); }
@@ -242,9 +254,9 @@ export function createDataRead(workerFactory = createDataReadWorker,
     const work: DataWork = { context: snapshotDataContext(ctx), dbPath: ctx.dbPath!, rates: ctx.rateCards, request,
       plans: ctx.plans, catalog: ctx.plansCatalog, cycles: ctx.cycles, homes: [...ctx.homeToSubId], sourceHomes: codexSourceHomes(ctx.homeToSubId),
       subscriptions: ctx.accounts.subscriptions, sources: ctx.accounts.sources, eras: periods };
-    const queuedAt = Date.now(), first = !!WINDOW_SCREENS[new URL(key, "http://local").pathname]?.first;
+    const queuedAt = Date.now(), { pathname } = new URL(key, "http://local"), first = !!WINDOW_SCREENS[pathname]?.first;
     const promise = new Promise<Answer | undefined>(resolve => {
-      queue.push({ key, work, background, first, prefill, finish(message) {
+      queue.push({ key, work, background, first, prefill, heavy: HEAVY_REPORTS.has(pathname), finish(message) {
         let answer: Answer | undefined;
         try { answer = done(message) ?? undefined; }
         finally { computed.set(key, { finished: Date.now(), ms: Date.now() - queuedAt }); running.delete(key); resolve(answer); }
@@ -513,7 +525,8 @@ export function createDataRead(workerFactory = createDataReadWorker,
       if (!running.has(key) && refreshAllowed(key)) compute(ctx, request, version.key, version.rows, key, false);
       return preparingRows();
     }
-    if (!running.has(key)) compute(ctx, request, version.key, version.rows, key, !!answer && "body" in answer);
+    // Without an answer its caller waits, so a refresh already queued in the background goes ahead (`enqueue`).
+    if (!running.has(key) || !answer) compute(ctx, request, version.key, version.rows, key, !!answer && "body" in answer);
     // A completed reply may exceed the budget or have been evicted before polling. Deliver
     // the next computation to its live caller instead of looping through preparation forever.
     if (!answer && computed.has(key)) {
@@ -613,7 +626,8 @@ export function createDataRead(workerFactory = createDataReadWorker,
     async close() {
       stopped = true;
       queue.splice(0).forEach(job => job.finish(null));
-      for (const [thread, job] of [...busy]) { busy.delete(thread); thread.terminate(); job.finish(null); }
+      // A job's timeout left running would keep the closed process alive for its ten minutes.
+      for (const [thread, job] of [...busy]) { clearTimeout(job.timeout); busy.delete(thread); thread.terminate(); job.finish(null); }
       await idle.close();
       answers.clear(); prepared.clear();
     },

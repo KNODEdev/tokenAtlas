@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { emptyAccountsDocument } from "./test-support";
+import { childErrors } from "../test-output";
 
 // A resumed Claude session repeats earlier messages, and every archive profile
 // that is not a desktop export shares the `live` store, so one call can be
@@ -19,6 +20,7 @@ test("Claude publication merges a call shared by several archive files without l
     import { Database } from ${JSON.stringify(module("../db/sqlite.ts"))};
     import { drizzle } from "drizzle-orm/bun-sqlite";
     import { applyDrizzleMigrations } from ${JSON.stringify(module("../db/migrate.ts"))};
+    import { confirmLocalHistory } from ${JSON.stringify(module("./test-support.ts"))};
     import { SyncCoordinator } from ${JSON.stringify(module("./coordinator.ts"))};
     import { SyncFileQueue } from ${JSON.stringify(module("./file-queue.ts"))};
     import { syncFileRoots } from ${JSON.stringify(module("./mirror.ts"))};
@@ -31,7 +33,7 @@ test("Claude publication merges a call shared by several archive files without l
     };
     const line=(id:string,ts:string,input:number,output:number)=>JSON.stringify({type:"assistant",sessionId:"session",
       timestamp:ts,message:{id,model:"claude-sonnet",usage:{input_tokens:input,output_tokens:output}}})+"\\n";
-    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));
+    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));confirmLocalHistory(dbPath);
     const coordinator=new SyncCoordinator({dbPath,rootDir:process.cwd(),prepareStage:()=>{},refreshDerived:()=>{}});
     const queue=new SyncFileQueue(archive);
     const signal=(file:string)=>queue.signal(file,syncFileRoots());
@@ -87,7 +89,7 @@ test("Claude publication merges a call shared by several archive files without l
     TOKENATLAS_ARCHIVE:archive,TOKENATLAS_CONFIG:config,TOKENATLAS_LOCAL_STATE:path.join(root,"state"),TOKENATLAS_DB:path.join(root,"atlas.sqlite"),
     TOKENATLAS_MACHINE:"FIXTURE",TOKENATLAS_LOGIN:"fixture",USERPROFILE:home,HOME:home,APPDATA:path.join(home,"AppData","Roaming")},stdout:"pipe",stderr:"pipe"});
   try {
-    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);
     expect({exit,stderr,stdout}).toMatchObject({exit:0,stderr:""});expect(stdout).toContain("CLAUDE_CALL_IDENTITY_PASS");
   } finally {
     await child.exited;

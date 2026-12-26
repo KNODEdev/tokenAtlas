@@ -34,6 +34,7 @@ import { WindowUsagePreparing } from "./window-usage";
 import { database as codexWindowDatabase, card as codexWindowCard, sources as codexWindowSources, opened as codexWindowOpened,
   publishLedger as publishCodexWindowLedger, storeWindows as storeCodexWindows, settle as settleCodexWindows } from "./window-usage-codex.fixture";
 import { spyOn } from "bun:test";
+import { childErrors } from "../test-output";
 
 test("prepared pricing preserves all rule boundaries, long-context decisions and missing evidence", () => {
   const original = resolveCodexAccountingConfig(card);
@@ -906,7 +907,7 @@ test("the accounting CLI uses the same calculator with explicit database and rat
   try {
     const child = Bun.spawn([process.execPath, "run", "src/server/codex-accounting-cli.ts", "--db", file, "--rates", path.resolve("rate-cards.json"),
       "--since", "2026-09-08", "--until", "2026-09-08"], { env: {...process.env,TOKENATLAS_CONFIG:configRoot}, stdout: "pipe", stderr: "pipe" });
-    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)]);
     expect(stderr).toBe(""); expect(code).toBe(0);
     const actual = JSON.parse(stdout);
     expect(actual.amounts).toEqual(expected.amounts); expect(actual.tokens).toBe(expected.tokens);

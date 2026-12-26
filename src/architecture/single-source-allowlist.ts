@@ -27,7 +27,6 @@ export const SINGLE_SOURCE_ALLOWED: Readonly<Record<string, SingleSourceEntry>> 
   "db/subscription-capacity.ts": { reads: 1, sums: 0, kind: "register", reason: "joins prepared window usage to stored capacity results without reading raw events" },
   "server/codex-context-final-producer.ts": { reads: 2, sums: 0, kind: "producer", reason: "publishes queued final context views from prepared window and cycle inputs" },
   "server/codex-context-final-read.ts": { reads: 1, sums: 0, kind: "register", reason: "checks whether dirty context ranges overlap an account's prepared windows; never rebuilds them" },
-  "server/codex-context-final-window.ts": { reads: 1, sums: 0, kind: "producer", reason: "joins indexed event boundaries to stored context deltas for a queued window computation" },
   "server/codex-context-model-producer.ts": { reads: 2, sums: 0, kind: "producer", reason: "publishes one queued model window from saved context deltas and prepared window usage" },
   "server/codex-context-read.ts": { reads: 2, sums: 0, kind: "register", reason: "reads saved context aggregates and bounded boundary or copy-path metadata without repricing" },
   "server/context-price-read.ts": { reads: 1, sums: 0, kind: "register", reason: "reads interval measures already prepared in limit windows and window usage" },

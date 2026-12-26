@@ -12,6 +12,7 @@ import { prepareProbeReaderFixture } from "./probe-reader.fixture";
 import { prepareLimitWindowsFixture } from "./limit-windows.fixture";
 import { prepareWindowUsageFixture } from "./window-usage.fixture";
 import { ARCHIVE_LOGICAL_ROOT } from "../config/paths";
+import { childErrors } from "../test-output";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -53,7 +54,7 @@ async function childJson(code: string, env: NodeJS.ProcessEnv): Promise<any> {
   const watchdog = setTimeout(() => child.kill(), 30_000);
   const [stdout, stderr, exit] = await Promise.all([
     new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
+    childErrors(child.stderr),
     child.exited,
   ]).finally(() => clearTimeout(watchdog));
   expect(exit).toBe(0);

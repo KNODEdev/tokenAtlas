@@ -6,6 +6,8 @@ import { SyncFileQueue, type SyncFileRoot } from "./file-queue";
 import type { Database } from "../db/sqlite";
 import { fingerprint } from "./file-fingerprint";
 import { removeTestFixture } from "../test-cleanup";
+import { ensureArchiveIdentity } from "./archive-inventory";
+import { archivePublicationPaths, publishArchiveFile, publishedHistory } from "./archive-publication";
 
 const directories:string[]=[],queues=new Set<SyncFileQueue>();
 afterEach(()=>{
@@ -98,6 +100,79 @@ test("archive-only recovery defers access to originals until a source-collecting
   expect(f.queue.hasPending("codex",f.out)).toBe(true);
   f.queue.take("codex",f.roots);
   expect(f.queue.hasPending("codex",f.a)).toBe(true);
+});
+
+/** A published session of two records; `rollBack` puts its first record back under the archive name, as a cloud folder does. */
+function published(vendor:"codex"|"claude"="codex",text='{"a":1}\n{"a":2}\n') {
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"atlas-mirror-checkpoint-"));directories.push(directory);
+  const archive=path.join(directory,"archive"),localStateRoot=path.join(directory,"state"),source=path.join(directory,"source","day","a.jsonl");
+  const copy=path.join(archive,vendor,"PC",...vendor==="codex"?["sessions"]:[],"day","a.jsonl");
+  fs.mkdirSync(archive);ensureArchiveIdentity(archive);fs.mkdirSync(path.dirname(source),{recursive:true});fs.writeFileSync(source,text);
+  const roots:SyncFileRoot[]=[{path:path.join(directory,"source"),vendor,kind:"source"},{path:path.join(archive,vendor),vendor,kind:"archive"}];
+  const queue=new SyncFileQueue(archive,localStateRoot);queues.add(queue);
+  const publish=()=>publishArchiveFile(source,copy,{archiveRoot:archive,localStateRoot,jsonl:true});
+  const accept=()=>{queue.reconcileLater();queue.prepare(roots);queue.acknowledge(queue.take(vendor,roots));};
+  const rollBack=(older='{"a":1}\n')=>{fs.writeFileSync(copy,older);fs.utimesSync(copy,new Date("2020-01-01"),new Date("2020-01-01"));accept();};
+  const history=(file:string)=>publishedHistory(archive,file,{localStateRoot});
+  let now=Date.now();
+  const requeue=(original:string|null=source,after=3600_000)=>queue.requeueRolledBackSources(roots,(_vendor,file)=>file===copy?original:null,history,now+=after);
+  publish();accept();
+  return {archive,localStateRoot,source,copy,roots,queue,vendor,text,publish,accept,rollBack,history,requeue};
+}
+
+for(const vendor of ["codex","claude"] as const)test(`${vendor}: an archive copy put back to an older version is copied from its original again`,()=>{
+  const f=published(vendor);
+  expect(f.requeue()).toEqual([]);
+  f.rollBack();
+  const opened=spyOn(fs,"openSync");
+  try {
+    expect(f.requeue()).toEqual([f.source]);
+    expect(opened.mock.calls.filter(call=>[f.source,f.copy].includes(String(call[0])))).toEqual([]);
+  } finally {opened.mockRestore();}
+  expect(f.queue.take(vendor,f.roots).map(row=>row.path)).toEqual([f.source]);
+  expect(f.publish()).toBe("copied");expect(fs.readFileSync(f.copy,"utf8")).toBe(f.text);
+  f.accept();expect(f.requeue()).toEqual([]);
+  // The same thing later, with another older version, is repaired as well.
+  f.rollBack("");expect(f.requeue()).toEqual([f.source]);
+});
+
+test("an older version put back beside the compressed copy is repaired from the decoded history",()=>{
+  const f=published(),staged=path.join(f.archive,"..","staged.jsonl.zst");
+  fs.writeFileSync(staged,Bun.zstdCompressSync(Buffer.from(f.text)));
+  publishArchiveFile(staged,`${f.copy}.zst`,{archiveRoot:f.archive,localStateRoot:f.localStateRoot,jsonl:true,representationOnly:true,provenance:f.copy});
+  expect(fs.existsSync(f.copy)).toBe(false);
+  expect(f.history(f.copy)).toEqual({bytes:f.text.length,digest:JSON.parse(fingerprint(f.source))[1]});
+  f.rollBack();expect(f.requeue()).toEqual([f.source]);
+});
+
+test("a shorter archive copy that nobody put back leaves its original alone",()=>{
+  // The provider has not finished its last record: the archive holds everything publishable.
+  const unfinished=published("codex",'{"a":1}\n{"a":');
+  expect(fs.statSync(unfinished.copy).size).toBeLessThan(fs.statSync(unfinished.source).size);
+  expect(unfinished.requeue()).toEqual([]);
+  // The original is no longer what was published, or belongs to another computer.
+  const changed=published();fs.writeFileSync(changed.source,'{"b":1}\n{"b":2}\n');changed.rollBack();
+  expect(changed.requeue()).toEqual([]);
+  const changing=published();changing.rollBack();fs.writeFileSync(changing.source,'{"a":1}\n{"b":2}\n');
+  expect(changing.requeue()).toEqual([]);
+  const remote=published();remote.rollBack();expect(remote.requeue(null)).toEqual([]);
+  // A damaged local record proves nothing and stops nothing.
+  const damaged=published();damaged.rollBack();
+  fs.writeFileSync(archivePublicationPaths(damaged.archive,damaged.copy,{localStateRoot:damaged.localStateRoot}).state,"{");
+  expect(damaged.requeue()).toEqual([]);
+});
+
+test("the check for replaced archive copies runs once per reconciliation interval",()=>{
+  const f=published();expect(f.requeue()).toEqual([]);
+  f.rollBack();expect(f.requeue(f.source,3599_000)).toEqual([]);
+  expect(f.requeue(f.source,1000)).toEqual([f.source]);
+});
+
+test("a rolled-back copy waits for its import, and one that stays is queued once",()=>{
+  const f=published();f.rollBack();
+  f.queue.enqueue(f.copy,f.vendor);expect(f.requeue()).toEqual([]);
+  f.accept();expect(f.requeue()).toEqual([f.source]);
+  f.accept();expect(f.requeue()).toEqual([]);
 });
 
 test("a missing or external output cannot acknowledge an original",()=>{

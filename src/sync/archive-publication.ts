@@ -398,6 +398,46 @@ export function archivePublicationIsCurrent(
   return !!state && state.destinationStamp === fileStamp(destination);
 }
 
+/** The history this computer last published under an archive name (decoded bytes and digest), or null. */
+export function publishedHistory(archiveRoot: string, destination: string, options: ArchiveLocalStateOptions = {}): { bytes: number; digest: string } | null {
+  try {
+    const paths = archivePublicationPaths(archiveRoot, destination, options);
+    const state = readState(paths.state, paths.relative);
+    return state?.format === "jsonl"
+      ? { bytes: state.logicalBytes ?? state.acceptedBytes, digest: state.logicalDigest ?? state.acceptedDigest } : null;
+  } catch { return null; } // The next publication reports a damaged record.
+}
+
+/**
+ * Whether a compressed copy still holds the bytes published for its unchanged original, or null when
+ * this computer's checkpoint does not vouch for both files as they are. Publication proved the decoded
+ * bytes equal, so reading the copy alone is enough and nothing is decoded to disk again.
+ */
+export function compressedCopyIntact(archiveRoot: string, source: string, destination: string,
+  options: ArchiveLocalStateOptions = {}): boolean | null {
+  let state: PublicationState | null, relative: string;
+  try {
+    const paths = archivePublicationPaths(archiveRoot, destination, options);
+    relative = paths.relative;
+    state = readState(paths.state, relative);
+  } catch { return null; } // The next publication reports a damaged record.
+  const stamp = fileStamp(destination);
+  if (!state || !stamp || state.representation !== `${relative}.zst` || state.destinationStamp !== stamp
+    || state.source !== path.resolve(source) || state.sourceStamp !== fileStamp(source)) return null;
+  const digest = fileDigest(destination);
+  if (fileStamp(destination) !== stamp) throw new Error(`Archive destination changed while reading: ${destination}`);
+  return digest === state.acceptedDigest;
+}
+
+/** Withdraws the checkpoint's word for a copy: the next copy pass decodes it and compares it with its original. */
+export function distrustCompressedCopy(archiveRoot: string, destination: string, options: ArchiveLocalStateOptions = {}): void {
+  const paths = archivePublicationPaths(archiveRoot, destination, options);
+  withLocalArchiveLock(paths.lock, () => {
+    const state = readState(paths.state, paths.relative);
+    if (state) atomicLocalWrite(paths.state, JSON.stringify({ ...state, destinationStamp: "unverified" } satisfies PublicationState));
+  });
+}
+
 /** A durable checkpoint can prove a no-op without creating cloud writer records or local locks. */
 function publicationUnchanged(source: string, destination: string, options: ArchivePublicationOptions): boolean {
   if (options.representationOnly || options.expectedArchiveSource) return false;

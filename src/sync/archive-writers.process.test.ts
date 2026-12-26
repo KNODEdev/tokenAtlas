@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { ARCHIVE_WRITERS_DIRECTORY, acquireArchiveWriterFence, withArchiveWriter } from "./archive-writers";
 import { ensureArchiveIdentity } from "./archive-inventory";
 import { allocateLocalIdentity } from "../config/local-identity";
+import { childErrors } from "../test-output";
 
 const directories: string[] = [];
 const inheritedLocalState = process.env.TOKENATLAS_LOCAL_STATE;
@@ -48,7 +49,7 @@ test("fenced rate-card save preserves both the file and active rules", async () 
     console.log(JSON.stringify({status:response.status,rates:context.rateCards,body:await response.json()}));`,
     {...process.env,TOKENATLAS_ARCHIVE:archive,TOKENATLAS_CONFIG:config,TOKENATLAS_LOCAL_STATE:localState,TOKENATLAS_DB:path.join(root,"unused.sqlite")});
   try {
-    const [stdout, stderr, exit] = await Promise.all([new Response(worker.stdout).text(),new Response(worker.stderr).text(),worker.exited]);
+    const [stdout, stderr, exit] = await Promise.all([new Response(worker.stdout).text(),childErrors(worker.stderr),worker.exited]);
     expect({exit,stderr}).toEqual({exit:0,stderr:""});
     const result = JSON.parse(stdout);
     expect(result.status).toBe(500);
@@ -66,7 +67,7 @@ async function firstLine(process: ReturnType<typeof child>): Promise<string> {
         let text = "";
         while (!text.includes("\n")) {
           const next = await reader.read();
-          if (next.done) throw new Error(`Child exited before readiness: ${await new Response(process.stderr).text()}`);
+          if (next.done) throw new Error(`Child exited before readiness: ${await childErrors(process.stderr)}`);
           text += new TextDecoder().decode(next.value);
         }
         return text.trim();

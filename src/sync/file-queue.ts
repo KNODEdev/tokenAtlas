@@ -267,6 +267,48 @@ export class SyncFileQueue {
     }
     onProgress?.(total,total);
   }
+  /**
+   * A cloud folder can put an older, shorter version of a grown session back under its archive name, and its
+   * unchanged original would never be copied again. Queues that original when it is still exactly what this
+   * computer published there. Compares accepted queue rows, so no source or archive file is read. Each such
+   * version is queued once. It reads every accepted row, up to seconds in a new process, so it runs as seldom as
+   * the full listing.
+   */
+  requeueRolledBackSources(roots:SyncFileRoot[],original:(vendor:VendorId,file:string)=>string|null,
+    published:(file:string)=>{bytes:number;digest:string}|null,now=Date.now()):string[] {
+    const checked=`rolled-back-check:${[...new Set(roots.map(root=>root.vendor))].sort().join()}`;
+    if(now-Number(this.get(checked)??-Infinity)<this.reconciliationIntervalMs)return [];
+    type Accepted={path_key:string;path:string;vendor:VendorId;stamp:string;fingerprint:string};
+    const rootOf=rootIndex(roots),size=(row:Accepted)=>JSON.parse(row.stamp)[0] as number;
+    // Both copies keep their folder and name (renamed Claude Desktop copies do not); `original` confirms the pair.
+    const pair=(row:Accepted)=>`${row.vendor}|${path.basename(path.dirname(row.path_key))}|${path.basename(row.path_key)}`;
+    const sources=new Map<string,Accepted[]>(),archived:Accepted[]=[];
+    // A pending file is about to be copied or imported; its accepted row is out of date.
+    const pending=new Set((this.db.query("SELECT path_key FROM pending").all() as {path_key:string}[]).map(row=>row.path_key));
+    for(const row of this.db.query("SELECT path_key,path,vendor,stamp,fingerprint FROM files WHERE stamp<>'missing' AND path_key LIKE '%.jsonl'")
+      .iterate() as Iterable<Accepted>) {
+      const kind=pending.has(row.path_key)?undefined:rootOf(row.vendor,row.path_key)?.kind;
+      if(kind==="archive")archived.push(row);
+      else if(kind==="source")sources.set(pair(row),[...sources.get(pair(row))??[],row]);
+    }
+    const queued:string[]=[];
+    for(const copy of archived) {
+      const longer=sources.get(pair(copy))?.filter(source=>size(source)>size(copy));
+      if(!longer?.length)continue;
+      const tried=`rolled-back:${copy.path_key}`,version=contentStamp(copy.stamp);
+      if(this.get(tried)===version)continue;
+      const known=published(copy.path);
+      if(!known||known.bytes<=size(copy))continue;
+      const file=original(copy.vendor,copy.path);
+      const source=file===null?undefined:longer.find(row=>row.path_key===key(file));
+      // An original that changed since then is queued as changed, not as this repair.
+      if(!source||size(source)!==known.bytes||content(source.fingerprint)!==known.digest
+        ||contentStamp(metadata(source.path))!==contentStamp(source.stamp))continue;
+      this.revisit(source.path,source.vendor);this.set(tried,version);queued.push(source.path);
+    }
+    this.set(checked,String(now));
+    return queued;
+  }
   /** Unchanged bytes must be read again (e.g. by a newer parser): drop the accepted fingerprint and queue the file. */
   revisit(file:string,vendor:VendorId) {
     if(ignored(file))return;

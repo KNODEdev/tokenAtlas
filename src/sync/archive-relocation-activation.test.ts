@@ -24,6 +24,7 @@ import {
   persistLocalArchiveSelection,
   readLocalArchiveSelection,
 } from "../config/archive-locator";
+import { childErrors } from "../test-output";
 
 const temporary:string[]=[];
 afterEach(()=>{for(const root of temporary.splice(0))removeTestFixture(root,{recursive:true,force:true});});
@@ -69,7 +70,7 @@ async function child(f:ReturnType<typeof fixture>,state:ArchiveRelocationState,e
   const proc=Bun.spawn([process.execPath,"--no-env-file",worker,...args],{
     env:{...f.env,TOKENATLAS_LOCAL_STATE:f.localState,TOKENATLAS_DB:f.database},stdout:"pipe",stderr:"pipe",
   });
-  const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),new Response(proc.stderr).text()]);
+  const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),childErrors(proc.stderr)]);
   return {exit,stdout,stderr};
 }
 
@@ -166,7 +167,7 @@ test("database admission blocks a competing rebuild write through final decision
       });
       const timeout=setTimeout(()=>competing.kill(),5000);
       const [exit,stdout,stderr]=await Promise.all([
-        competing.exited,new Response(competing.stdout).text(),new Response(competing.stderr).text(),
+        competing.exited,new Response(competing.stdout).text(),childErrors(competing.stderr),
       ]).finally(()=>clearTimeout(timeout));
       expect({exit,stderr}).toEqual({exit:0,stderr:""});
       const result=JSON.parse(stdout);

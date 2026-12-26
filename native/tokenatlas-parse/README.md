@@ -2,6 +2,7 @@
 
 `codex` implements the pure `prepareFullRollout(file, size)` contract. It reads
 only that prefix of the input file and never opens a database or writes source files.
+It holds one line of the file at a time, besides the usage and turn records it collects.
 `claude` implements `parseClaudeJsonl(store, file, since, ownerCache, limitHits)`
 and returns `{events, limitHits}`. It reads transcripts and their source-local
 identity companions only. R1d adds `grok` (`parseUpdates`), `gaugesJournal`

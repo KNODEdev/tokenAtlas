@@ -8,6 +8,7 @@ import { createTestDatabase } from "./test-support";
 import { ensureArchiveIdentity } from "./archive-inventory";
 import { SyncFileQueue, type SyncFileRoot } from "./file-queue";
 import { removeTestFixture } from "../test-cleanup";
+import { childErrors } from "../test-output";
 
 test("the production runner resumes a dead mirror process without reselecting completed originals", async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"atlas-mirror-resume-")),created=createTestDatabase();
@@ -44,7 +45,7 @@ test("the production runner resumes a dead mirror process without reselecting co
       request:archiveOnly?{...request,mode:"full",collection:"archive"}:request}),interrupt?"interrupt":"normal"],{
       cwd:process.cwd(),env:{...env,TOKENATLAS_DB:selected,...(archiveOnly?{TOKENATLAS_LOCAL_STATE:path.join(root,"reference-state")}:{})},stdout:"pipe",stderr:"pipe"});
     const watchdog=setTimeout(()=>child.kill(),60_000);
-    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);
     clearTimeout(watchdog);
     if(interrupt){expect({exit,stderr}).toEqual({exit:73,stderr:""});return null;}
     expect({exit,stderr,stdout}).toMatchObject({exit:0});

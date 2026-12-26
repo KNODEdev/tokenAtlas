@@ -2627,6 +2627,7 @@
       "verified": true,
       "source": "claude-api skill model table (cached 2026-06-24); cache multipliers from shared/prompt-caching.md",
       "notes": [
+        "claude-opus-5-6 and claude-sonnet-5-6: standard and cache rates, plus fast mode for Opus only. Source: https://platform.claude.com/docs/en/about-claude/pricing, verified 2026-12-21.",
         "claude-sonnet-5 ($2/$10, 5m write $2.50, 1h write $4, cache read $0.20) applies for its whole history: the launch price announced as introductory through 2026-08-31 became the standard price and the planned $3/$15 step on 2026-09-01 did not happen (platform.claude.com/docs/en/about-claude/pricing, verified 2026-10-06).",
         "claude-opus-5 fast mode bills at double - transcripts record it in usage.speed, so it must be priced from that field, not from the model id alone.",
         "claude-opus-5-5 ($4/$20, cache read $0.20, fast $8/$40) is from the claude-api skill table on 2026-09-23; the fast rate was published before launch and should be re-checked on the pricing page.",
@@ -2708,6 +2709,20 @@
             "out_total": 50.0
           }
         },
+        "claude-opus-5-6": {
+          "in_uncached": 4.0,
+          "in_cache_read": 0.2,
+          "in_cache_write_5m": 5.0,
+          "in_cache_write_1h": 8.0,
+          "out_total": 20.0,
+          "fast": {
+            "in_uncached": 8.0,
+            "in_cache_read": 0.4,
+            "in_cache_write_5m": 10.0,
+            "in_cache_write_1h": 16.0,
+            "out_total": 40.0
+          }
+        },
         "claude-opus-5-5": {
           "in_uncached": 4.0,
           "in_cache_read": 0.2,
@@ -2781,6 +2796,13 @@
         "claude-sonnet-5": {
           "in_uncached": 2.0,
           "in_cache_read": 0.2,
+          "in_cache_write_5m": 2.5,
+          "in_cache_write_1h": 4.0,
+          "out_total": 10.0
+        },
+        "claude-sonnet-5-6": {
+          "in_uncached": 2.0,
+          "in_cache_read": 0.1,
           "in_cache_write_5m": 2.5,
           "in_cache_write_1h": 4.0,
           "out_total": 10.0

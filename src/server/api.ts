@@ -52,9 +52,14 @@ if (import.meta.main) {
     const { superviseServer } = await import("./supervisor");
     process.exit(await superviseServer(import.meta.path));
   } else {
+    const { isCloseRequest } = await import("./supervisor");
     initializeArchiveWriterIdentity();
     const running = startServer();
-    process.once("SIGINT", running.close);
-    process.once("SIGTERM", running.close);
+    // Listening to the supervisor keeps the process alive, so a finished shutdown exits explicitly.
+    const stop = () => void running.close().then(() => process.exit(0),
+      error => { console.error("[tokenAtlas] Shutdown failed:", error); process.exit(1); });
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    process.on("message", message => { if (isCloseRequest(message)) stop(); });
   }
 }

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { ledgerRevision } from "./ledger-revision";
 import { createProbeCollection, acceptProbeFact, mapProbeLegacy, backfillProbeFacts } from "./probe-facts";
 import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { childErrors } from "../test-output";
 
 // These integration cases migrate and copy databases and start backup/catch-up processes.
 setDefaultTimeout(30_000);
@@ -722,7 +723,7 @@ describe("Atlas index snapshots", () => {
       const [exitCode, stdout, stderr] = await Promise.all([
         child.exited,
         new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
+        childErrors(child.stderr),
       ]);
       expect(stderr).toBe("");
       expect(exitCode).toBe(0);
@@ -800,7 +801,7 @@ describe("Atlas index snapshots", () => {
       const [exitCode, stdout, stderr] = await Promise.all([
         child.exited,
         new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
+        childErrors(child.stderr),
       ]);
       expect(stderr).toBe("");
       expect(exitCode).toBe(0);
@@ -906,7 +907,7 @@ describe("Atlas index snapshots", () => {
       const [exitCode, stdout, stderr] = await Promise.all([
         publisherA.exited,
         new Response(publisherA.stdout).text(),
-        new Response(publisherA.stderr).text(),
+        childErrors(publisherA.stderr),
       ]);
       expect(stderr).toBe("");
       expect(exitCode).toBe(0);

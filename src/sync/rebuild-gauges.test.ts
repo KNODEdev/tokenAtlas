@@ -5,6 +5,7 @@ import { removeTestFixture } from "../test-cleanup";
 import path from "node:path";
 import { ingestGaugesAsync } from "../ingest/gauges";
 import { createTestDatabase, emptyAccountsDocument } from "./test-support";
+import { childErrors } from "../test-output";
 
 for (const change of ["append", "truncate"] as const) {
   test(`a gauge rebuild retains accepted progress after an archive journal ${change} across rebuild, reopen and ordinary sync`, async () => {
@@ -51,7 +52,7 @@ for (const change of ["append", "truncate"] as const) {
           stdout: "pipe", stderr: "pipe",
         });
         const timeout = setTimeout(() => child.kill(), 30_000);
-        const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+        const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)])
           .finally(() => clearTimeout(timeout));
         expect({ exit, err }).toEqual({ exit: 0, err: "" });
         const line = out.split(/\r?\n/).find(value => value.startsWith("TOKENATLAS_SYNC_RESULT:"));

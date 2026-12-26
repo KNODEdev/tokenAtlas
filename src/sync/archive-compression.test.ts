@@ -107,6 +107,25 @@ test("pre-existing accepted-prefix disagreement preserves the plain archive and 
   } finally { f.close(); }
 });
 
+test("a compression held up by an older archive version ends once the original is copied again", async () => {
+  const f = fixture();
+  try {
+    const original = path.join(f.root, "provider.jsonl"), publish = () => publishArchiveFile(original, f.plain, { ...f.options, jsonl: true });
+    const older = text.slice(0, text.indexOf("\n") + 1), cold = new Date("2020-01-01");
+    fs.writeFileSync(original, text); publish();
+    fs.writeFileSync(f.plain, older); fs.utimesSync(f.plain, cold, cold);
+    const job = startArchiveCompression(f.options);
+    expect((await advanceArchiveCompression(f.options, job.jobId)).errors[0]?.message).toContain("cannot prove its accepted prefix");
+    expect(fs.readFileSync(f.plain, "utf8")).toBe(older);
+    expect(publish()).toBe("copied");
+    expect(await advanceArchiveCompression(f.options, job.jobId)).toMatchObject({ status: "complete", errors: [], job: { skipped: 1 } });
+    fs.utimesSync(f.plain, cold, cold);
+    const next = startArchiveCompression(f.options);
+    expect((await advanceArchiveCompression(f.options, next.jobId)).job.compressed).toBe(1);
+    expect(f.decode(`${f.plain}.zst`).toString()).toBe(text);
+  } finally { f.close(); }
+});
+
 test("incomplete archive input stays pending and preserves every original byte", async () => {
   const f = fixture();
   try {

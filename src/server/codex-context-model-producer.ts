@@ -9,6 +9,7 @@ import { readCodexEventRange, resolveCodexLedgerEventOwner, getPublishedCodexLed
 import { prepareCodexPricing, resolveCodexAccountingConfig } from "./codex-accounting-pricing";
 import { loadAccountResolver, type IdentityDeclaration } from "./account-resolver";
 import { codexWindowAdapter } from "./codex-window-comparison";
+import { codexOwnedRanges } from "./window-usage-events";
 import { populateMeterWindows, registerWindowShell, emptyWindowUsage } from "./subscription-window-comparison";
 import type { ModelCapacityWindow } from "../shared/model-capacity";
 import type { RateCard } from "./pricing";
@@ -44,7 +45,7 @@ export function computeContextModelWindow(db: Database, rates: RateCard, row: So
   const values = new Map(saved.map(value => [value.event_id, value]));
   const resolver = loadAccountResolver(db, subscriptions), config = prepareCodexPricing(resolveCodexAccountingConfig(rates));
   const events = readCodexEventRange(db,config,new Date(from).toISOString(),new Date(until).toISOString(),event => resolveCodexLedgerEventOwner(resolver,event),codexLedgerReadContext(rates),
-    { canonical:true,eventIds:saved.map(value=>value.event_id) }).filter(event=>event.account?.toLowerCase()===row.account.toLowerCase());
+    { owned:codexOwnedRanges(db,resolver,row.account),canonical:true,eventIds:saved.map(value=>value.event_id) }).filter(event=>event.account?.toLowerCase()===row.account.toLowerCase());
   const adapter = codexWindowAdapter(config, window.window_minutes);
   const accumulate = <K>(map: Map<K,Rational>, key: K, value: Rational) => map.set(key,add(map.get(key)??rational(0n),value));
   const delta = (event: typeof events[number]) => {

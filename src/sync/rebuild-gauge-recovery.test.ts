@@ -7,6 +7,7 @@ import path from "node:path";
 import { createProbeCollection, type CanonicalProbe } from "../db/probe-facts";
 import { ingestGaugesAsync } from "../ingest/gauges";
 import { createTestDatabase, emptyAccountsDocument } from "./test-support";
+import { childErrors } from "../test-output";
 
 test("a whole-archive gauge rebuild restores a missing canonical projection without changing immutable evidence", async () => {
   const { directory, dbPath } = createTestDatabase();
@@ -139,7 +140,7 @@ test("a whole-archive gauge rebuild restores a missing canonical projection with
       const [exit, out, err] = await Promise.all([
         child.exited,
         new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
+        childErrors(child.stderr),
       ]).finally(() => clearTimeout(timeout));
       expect({ exit, err }).toEqual({ exit: 0, err: "" });
       const line = out.split(/\r?\n/).find(value => value.startsWith("TOKENATLAS_SYNC_RESULT:"));

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createTestDatabase, emptyAccountsDocument } from "./test-support";
 import { removeTestFixture } from "../test-cleanup";
+import { childErrors } from "../test-output";
 
 test("a sparse gauge stage resolves an appended compact reference from an earlier run", async () => {
   const f = createTestDatabase();
@@ -63,7 +64,7 @@ test("a sparse gauge stage resolves an appended compact reference from an earlie
       USERPROFILE: path.join(f.directory, "missing"), HOME: path.join(f.directory, "missing"),
       APPDATA: path.join(f.directory, "missing-appdata"), LOCALAPPDATA: path.join(f.directory, "missing-local"),
     }, stdout: "pipe", stderr: "pipe" });
-    const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)]);
     expect({ exit, err }).toEqual({ exit: 0, err: "" }); expect(out).toContain("COMPACT_GAUGE_QUEUE_PASS");
   } finally { removeTestFixture(f.directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 }, 30000);
@@ -158,7 +159,7 @@ test("production queue stages gauge cursors: append parses one line, restart is 
       TOKENATLAS_DB:f.dbPath,TOKENATLAS_ARCHIVE:archive,TOKENATLAS_CONFIG:config,TOKENATLAS_LOCAL_STATE:path.join(f.directory,"state"),
       USERPROFILE:path.join(f.directory,"missing"),HOME:path.join(f.directory,"missing"),
       APPDATA:path.join(f.directory,"missing-appdata"),LOCALAPPDATA:path.join(f.directory,"missing-local")},stdout:"pipe",stderr:"pipe"});
-    const [exit,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const [exit,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);
     expect({exit,err}).toEqual({exit:0,err:""});expect(out).toContain("GAUGE_QUEUE_PASS");
   } finally {removeTestFixture(f.directory,{recursive:true,force:true,maxRetries:5,retryDelay:50});}
 },30000);

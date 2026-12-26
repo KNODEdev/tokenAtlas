@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { removeTestFixture } from "../test-cleanup";
+import { childErrors } from "../test-output";
 
 for (const modesOnly of [false, true]) test(modesOnly
   ? "full update and unbounded rebuild still select every source for six providers"
@@ -161,7 +162,7 @@ for (const modesOnly of [false, true]) test(modesOnly
       TOKENATLAS_TEMP_DIR: path.join(directory, "temp"), TOKENATLAS_PARSE_WORKERS: "0",
       USERPROFILE: path.join(directory, "absent-home"), HOME: path.join(directory, "absent-home") }, stdout: "pipe", stderr: "pipe" });
     const watchdog = setTimeout(() => child.kill(), 110000);
-    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)])
       .finally(() => clearTimeout(watchdog));
     if (exit !== 0) throw new Error(stdout + "\n" + stderr);
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });

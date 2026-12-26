@@ -3,6 +3,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { Database } from "../../src/db/sqlite";
 import { createTestDatabase } from "../../src/sync/test-support";
+import { readOnboarding, saveOnboarding } from "../../src/config/onboarding";
 import { SyncCoordinator } from "../../src/sync/coordinator";
 import { ARCHIVE_ROOT, ARCHIVE_LOGICAL_ROOT, HOME_DIR, toArchiveLogicalPath } from "../../src/config/paths";
 import { ensureArchiveIdentity } from "../../src/sync/archive-inventory";
@@ -40,7 +41,10 @@ for(const vendor of ["claude","grok"] as const) {
     days:db.query("SELECT * FROM usage_ledger_days WHERE provider=? ORDER BY day,dim_id").all(vendor)});
   const semantic=()=>db.query("SELECT identity,source_key,ts,model,q_uncached,q_out,std_usd,std_nano,std_femto,act_usd,act_nano,act_femto,copy_state FROM usage_ledger_facts WHERE provider=? ORDER BY identity").all(vendor);
   const request={trigger:"manual" as const,mode:"incremental" as const,scope:{kind:"vendor" as const,vendor}};
-  const start=(selected=dbPath)=>new SyncCoordinator({dbPath:selected,rootDir:process.cwd(),configFingerprint:()=>"fixture-only",prepareStage:()=>{},refreshDerived:()=>{}});
+  // Fixture databases are new, so the history consent a user gives on the start screen is given here.
+  const consent=(selected:string)=>{const state=readOnboarding(selected);
+    saveOnboarding(selected,{...state,required:false,confirmedAt:new Date().toISOString(),access:{...state.access,localHistory:true}});return selected;};
+  const start=(selected=dbPath)=>new SyncCoordinator({dbPath:consent(selected),rootDir:process.cwd(),configFingerprint:()=>"fixture-only",prepareStage:()=>{},refreshDerived:()=>{}});
   let coordinator=start();
   const run=async(collection?:"archive")=>{const result=await coordinator.enter({...request,...(collection?{collection}:{})}).completion;
     assert.equal(result.status,"success",JSON.stringify(result.vendors));return result;};

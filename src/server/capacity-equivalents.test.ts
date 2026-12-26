@@ -57,6 +57,7 @@ import { declareCodexEraPeriods, type CodexEraFixture } from "./codex-periods.fi
 import { PLAN_PERIODS, replaceDeclaredPeriods } from "../db/period-store";
 import { loadPlansCatalog } from "./plans-catalog";
 import { createAnalysisSourceRevisions } from "../db/analysis-source-revisions.fixture";
+import { childErrors } from "../test-output";
 
 /** A Codex archive folder of the test archive root, the source an account period names. */
 const codexFolder = (name: string) => path.join(ARCHIVE_LOGICAL_ROOT, "codex", name);
@@ -2271,7 +2272,7 @@ describe("Setup handler home conflict", () => {
         env: { ...process.env, TOKENATLAS_CONFIG: config }, stdout: "pipe", stderr: "pipe",
       });
       const setupOutput = await new Response(setupProcess.stdout).text();
-      const setupError = await new Response(setupProcess.stderr).text();
+      const setupError = await childErrors(setupProcess.stderr);
       expect({ exit: await setupProcess.exited, status: setupOutput, stderr: setupError }).toEqual({ exit: 0, status: "200", stderr: "" });
       const cost = await fetch(new Request("http://127.0.0.1/api/project-cost"));
       expect(cost.status).toBe(503);

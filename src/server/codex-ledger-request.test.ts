@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createAnalysisSourceRevisions } from "../db/analysis-source-revisions.fixture";
+import { childErrors } from "../test-output";
 
 const child = process.env.TOKENATLAS_LEDGER_REQUEST_CHILD === "1";
 async function regression() {
@@ -295,7 +296,7 @@ else test("warm HTTP responses and view builds fence scoped native changes while
         TOKENATLAS_LEDGER_NUMERIC_PROBE: "1",
         TOKENATLAS_ARCHIVE: path.join(root, "archive"), TOKENATLAS_LOCAL_STATE: path.join(root, "local"),
         TOKENATLAS_TEMP_DIR: path.join(root, "temporary"), TOKENATLAS_DB: path.join(root, "unused.sqlite"), USERPROFILE: path.join(root, "user") } });
-    const [stdout, stderr, code] = await Promise.all([new Response(childProcess.stdout).text(), new Response(childProcess.stderr).text(), childProcess.exited]);
+    const [stdout, stderr, code] = await Promise.all([new Response(childProcess.stdout).text(), childErrors(childProcess.stderr), childProcess.exited]);
     return { stdout, stderr, code };
     };
     const before = await run(true); expect(before.code).toBe(1); expect(before.stderr).toContain("200 !== 202");
