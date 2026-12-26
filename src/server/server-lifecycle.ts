@@ -676,15 +676,13 @@ export function startServer(
       ctx.syncWatcher?.close();
       syncFiles?.close();
       void ctx.analysisReader?.close(); void ctx.directReader?.close();
-      // Allow the accepted response to reach the browser before shutting down the listener.
-      rawSetTimeout(() => {
-        void (async () => {
-          await Promise.all([analysisMaintenance?.close(), archiveCompression?.close(), cloudSessions?.close(),
-            relocationVerification?.close(), ctx.archiveMove?.close()]);
-          ctx.sqlite.close();
-          process.exit(75);
-        })().catch(error => { console.error("[tokenAtlas] Shutdown failed:", error); process.exit(1); });
-      }, 250);
+      // Allow the accepted response to reach the browser before shutting down the listener. A stop meanwhile waits for this.
+      shutdown = new Promise<void>(resolve => { rawSetTimeout(resolve, 250); }).then(async () => {
+        await Promise.all([analysisMaintenance?.close(), archiveCompression?.close(), cloudSessions?.close(),
+          relocationVerification?.close(), ctx.archiveMove?.close()]);
+        ctx.sqlite.close();
+      });
+      void shutdown.then(() => process.exit(75), error => { console.error("[tokenAtlas] Shutdown failed:", error); process.exit(1); });
     };
     ctx.relocateDatabase = destination => restartFor({ type: "relocate-database", destination });
     ctx.archiveMove = createArchiveMove({

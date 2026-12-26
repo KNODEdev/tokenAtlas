@@ -7,6 +7,14 @@ export interface DatabaseRestartRequest { type: "relocate-database"; destination
 export interface ArchiveSwitchRequest { type: "activate-archive"; jobId: string; stateDirectory: string }
 type RestartRequest = DatabaseRestartRequest | ArchiveSwitchRequest;
 
+/** Sent to the server when the supervisor is stopped: Windows ends a killed process without running its signal handlers. */
+const CLOSE_REQUEST = { type: "close-server" } as const;
+export const isCloseRequest = (message: unknown): boolean => (message as { type?: unknown } | null)?.type === CLOSE_REQUEST.type;
+/** A server that has not closed by then is ended; the next start recovers as after a crash. */
+const CLOSE_TIMEOUT_MS = 15_000;
+/** One Ctrl+C can arrive twice, from the terminal and from a parent that forwards it; a later one is the user insisting. */
+const REPEATED_SIGNAL_MS = 1_000;
+
 function restartRequest(message: unknown): RestartRequest | null {
   const request = (message ?? {}) as { type?: unknown; destination?: unknown; jobId?: unknown; stateDirectory?: unknown };
   if (request.type === "relocate-database" && typeof request.destination === "string")
@@ -35,16 +43,33 @@ export async function activateArchiveSwitch(request: ArchiveSwitchRequest, datab
 }
 
 /** Keep the launcher alive while replacing the entire server process. */
-export async function superviseServer(entrypoint: string, options: { envFile?: string; database?: string } = {}): Promise<number> {
+export async function superviseServer(entrypoint: string,
+  options: { envFile?: string; database?: string; closeTimeoutMs?: number } = {}): Promise<number> {
   prepareLocalSettings(options.envFile);
   let database = options.database ?? activeDatabasePath(options.envFile);
   let result: { destination: string; error: string | null } | null = null;
   let archiveResult: { jobId: string; destination: string; error: string | null } | null = null;
   let stopping = false;
   let child: ReturnType<typeof Bun.spawn> | undefined;
-  const stop = () => { stopping = true; child?.kill(); };
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
+  let requestedAt = 0;
+  let closeTimeout: ReturnType<typeof setTimeout> | undefined;
+  // SIGTERM would only ask a closing server to close again.
+  const end = (server = child) => server?.kill("SIGKILL");
+  const stop = () => {
+    if (stopping) {
+      if (performance.now() - requestedAt >= REPEATED_SIGNAL_MS) end();
+      return;
+    }
+    stopping = true;
+    requestedAt = performance.now();
+    const server = child;
+    if (!server) return;
+    try { server.send(CLOSE_REQUEST); } catch { end(server); return; }
+    console.log("[tokenAtlas] Stopping the server; press Ctrl+C again to end it at once.");
+    closeTimeout = setTimeout(() => end(server), options.closeTimeoutMs ?? CLOSE_TIMEOUT_MS);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
   try {
     while (!stopping) {
       let requested: RestartRequest | null = null;
@@ -77,6 +102,7 @@ export async function superviseServer(entrypoint: string, options: { envFile?: s
     }
     return 0;
   } finally {
+    clearTimeout(closeTimeout);
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
   }
