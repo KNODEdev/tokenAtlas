@@ -7,6 +7,7 @@ import { Database } from "../db/sqlite";
 import { ingestGrokAsync } from "../ingest/grok";
 import { ingestGeminiTargetsAsync } from "./adapters";
 import { createTestDatabase } from "./test-support";
+import { childErrors } from "../test-output";
 
 test("forced replica stages use active Grok and Gemini history and reject conflicting owners", async () => {
   const active = createTestDatabase(), staged = createTestDatabase();
@@ -161,7 +162,7 @@ test("full update selects all archive inputs, preserves vanished sources and row
       TOKENATLAS_FROZEN_CONFIG: "1", TOKENATLAS_LOCAL_STATE: path.join(directory, "state"),
       TOKENATLAS_TEMP_DIR: path.join(directory, "temp"), TOKENATLAS_PARSE_WORKERS: "0",
       USERPROFILE: path.join(directory, "absent-home"), HOME: path.join(directory, "absent-home") }, stdout: "pipe", stderr: "pipe" });
-    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)]);
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
     expect(stdout).toContain("FULL_UPDATE_PASS");
   } finally { removeTestFixture(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }

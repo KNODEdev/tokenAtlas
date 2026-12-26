@@ -6,11 +6,13 @@ import { progressDirectory, readProgress } from "../sync/progress";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { confirmLocalHistory } from "../sync/test-support";
 
 describe("syncPhaseFromLine", () => {
   test("refreshes current account readings before starting the history worker", async () => {
     const sqlite = new Database(":memory:");
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ta-readings-progress-")), dbPath = path.join(directory, "atlas.sqlite");
+    confirmLocalHistory(dbPath);
     const order: string[] = [];
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -73,7 +75,7 @@ describe("syncPhaseFromLine", () => {
     const sqlite = new Database(":memory:");
     const context = {
       sqlite,
-      dbPath: "unused.sqlite",
+      dbPath: ":memory:",
       syncRunner: () => Promise.reject(new Error("durable finalizer unavailable")),
     } as unknown as AppContext;
 
@@ -113,12 +115,13 @@ describe("syncPhaseFromLine", () => {
     };
     const context = {
       sqlite,
-      dbPath: "unused.sqlite",
+      dbPath: ":memory:",
       accounts: originalAccounts,
       syncRunner: async () => failed,
     } as unknown as AppContext;
 
     const state = startSync(process.cwd(), "auto", "incremental", context);
+    expect(state.running).toBe(true);
     for (let attempt = 0; attempt < 20 && state.running; attempt += 1) await Bun.sleep(0);
     expect(state.running).toBe(false);
     expect(context.accounts).toBe(originalAccounts);

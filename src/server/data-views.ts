@@ -180,6 +180,7 @@ export const DIRECT_DATA_ROUTES:Readonly<Record<string,string>>={
   "/api/bootstrap":"current projection snapshot",
   "/api/revisions":"small revision metadata",
   "/api/account-state":"latest provider readings and explicit probe action",
+  "/api/limit-shares":"stored rows (published capacity cycle results, window usage) and the owner's local share settings; no report preparation",
   "/api/probe-notices":"stored rows (one read of the published current cards' probe health); no report preparation",
   "/api/account-periods":"account and plan periods with the owner's declarations file",
   "/api/sync":"live process status and explicit sync action",

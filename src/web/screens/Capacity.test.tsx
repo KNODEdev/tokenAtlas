@@ -9,6 +9,7 @@ const EMPTY_RATES = { version: 1, currency: "USD", unit: "per 1M", vendors: {} }
 import { emptyWindowUsage } from "../../server/subscription-window-comparison";
 import { emptyWindowEvidence } from "../../server/subscription-evidence";
 import { api, bustApiMemo, type ApiAccount, type SyncStatus } from "../lib/api";
+import { onboardingApi } from "../lib/onboarding";
 import { emptyModel } from "../lib/cycle";
 import { setLanguage } from "../lib/i18n";
 import { installTestDom, flushUntil, findByAttribute, invoke } from "../lib/test-dom-harness";
@@ -22,6 +23,9 @@ test("Capacity loads its prepared report while the shell's cycle history is stil
   globalThis.requestAnimationFrame=(()=>0) as typeof requestAnimationFrame;
   globalThis.cancelAnimationFrame=()=>{};
   const mocks=[
+    spyOn(onboardingApi,"read").mockResolvedValue({version:1,required:false,legacy:true,confirmedAt:null,
+      access:{localHistory:true,accountLimits:true,cloudHistory:true,prices:true},
+      preferences:{experience:"full",subscriptionPanel:"auto",tourCompleted:true},background:{paused:false,pausing:false}}),
     spyOn(api,"accounts").mockResolvedValue({subscriptions:[{id:"codex1",vendor:"codex",plan:"pro",homes:[],windows:[],limit_ids:[]}]} as any),
     spyOn(api,"projects").mockResolvedValue({projects:[]} as any),
     spyOn(api,"setupStatus").mockResolvedValue({configured:true} as any),

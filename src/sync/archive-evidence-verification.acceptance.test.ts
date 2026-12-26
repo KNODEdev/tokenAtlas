@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { emptyAccountsDocument } from "./test-support";
+import { childErrors } from "../test-output";
 
 // A mirrored working tree carries files no calculation reads: tool results,
 // attachments, links inside an agent's outputs. They must stay visible and
@@ -22,6 +23,7 @@ test("an unreadable archive file only fails the vendor when a calculation reads 
     import { Database } from ${JSON.stringify(module("../db/sqlite.ts"))};
     import { drizzle } from "drizzle-orm/bun-sqlite";
     import { applyDrizzleMigrations } from ${JSON.stringify(module("../db/migrate.ts"))};
+    import { confirmLocalHistory } from ${JSON.stringify(module("./test-support.ts"))};
     import { SyncCoordinator } from ${JSON.stringify(module("./coordinator.ts"))};
     import { SyncFileQueue } from ${JSON.stringify(module("./file-queue.ts"))};
     import { syncFileRoots } from ${JSON.stringify(module("./mirror.ts"))};
@@ -35,7 +37,7 @@ test("an unreadable archive file only fails the vendor when a calculation reads 
     // A link inside a mirrored agent output tree: never read by a calculation.
     const link=path.join(project,"outputs");
     fs.symlinkSync(external,link,process.platform==="win32"?"junction":"dir");
-    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));
+    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));confirmLocalHistory(dbPath);
     const coordinator=new SyncCoordinator({dbPath,rootDir:process.cwd(),prepareStage:()=>{},refreshDerived:()=>{}});
     const queue=new SyncFileQueue(archive);
     const request={trigger:"manual",scope:{kind:"vendor",vendor:"claude"},mode:"incremental"} as const;
@@ -68,7 +70,7 @@ test("an unreadable archive file only fails the vendor when a calculation reads 
     TOKENATLAS_MACHINE:"FIXTURE",TOKENATLAS_LOGIN:"fixture",TA_EXTERNAL:external,
     USERPROFILE:home,HOME:home,APPDATA:path.join(home,"AppData","Roaming")},stdout:"pipe",stderr:"pipe"});
   try {
-    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);
     expect({exit,stderr,stdout}).toMatchObject({exit:0,stderr:""});expect(stdout).toContain("ARCHIVE_EVIDENCE_PASS");
   } finally {
     await child.exited;

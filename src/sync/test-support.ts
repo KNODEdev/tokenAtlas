@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyDrizzleMigrations } from "../db/migrate";
 import * as schema from "../db/schema";
+import { readOnboarding, saveOnboarding } from "../config/onboarding";
 import type { NormalizedAdapterResult, VendorAdapter, VendorAdapters } from "./adapters";
 import type { VendorId } from "./contracts";
 import { ensureCodexSchema, syncCodex, type CodexSyncResult } from "../ingest/codex";
@@ -27,6 +28,14 @@ export function emptyAccountsDocument() {
   return { version: 2 as const, subscriptions: [], sources: [] };
 }
 
+/** Records the first-run consent to local history only; limits, cloud and prices stay closed. */
+export function confirmLocalHistory(dbPath: string): void {
+  const state = readOnboarding(dbPath);
+  saveOnboarding(dbPath, { ...state, required: false, confirmedAt: new Date().toISOString(),
+    access: { ...state.access, localHistory: true } });
+}
+
+/** A migrated database of an installation whose owner confirmed local history. */
 export function createTestDatabase(): { directory: string; dbPath: string } {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tokenatlas-sync-test-"));
   const dbPath = path.join(directory, "atlas.sqlite");
@@ -36,6 +45,7 @@ export function createTestDatabase(): { directory: string; dbPath: string } {
   } finally {
     sqlite.close();
   }
+  confirmLocalHistory(dbPath);
   return { directory, dbPath };
 }
 

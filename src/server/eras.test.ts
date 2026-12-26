@@ -33,6 +33,7 @@ import { ACCOUNT_PERIODS, PLAN_PERIODS, loadPeriods, replaceDeclaredPeriods } fr
 import { prepareProbeReaderFixture, probeReaderFixtureSource } from "./probe-reader.fixture";
 import { prepareCodexLedgerFixture } from "./codex-ledger.fixture";
 import { prepareWindowUsageFixture } from "./window-usage.fixture";
+import { createTestDatabase } from "../sync/test-support";
 import { fillUsageLedgerFixture } from "./usage-ledger.fixture";
 import { prepareClaudeCardMetadataFixture } from "./claude-card-metadata.fixture";
 
@@ -483,6 +484,9 @@ describe("probe call sites", () => {
 
   it.each([false, true])("the production scheduler rechecks targets across discovery and handover (initially missing: %s)", async (initiallyMissing) => {
     const ctx = mappedCtx(migratedDb(), CONTINUOUS_HANDOVER);
+    // The scheduler waits for the first-run screen of the installation it is started for.
+    const installation = createTestDatabase();
+    temps.push(installation.directory);
     let sourceExists = !initiallyMissing;
     ctx.probeSourceExists = () => sourceExists;
     const seen: string[][] = [];
@@ -507,7 +511,7 @@ describe("probe call sites", () => {
     process.env.TOKENATLAS_PROBE_MINUTES = "1";
     process.env.TOKENATLAS_GEMINI_MINUTES = "0";
     try {
-      const running = startServer(7331, undefined, {
+      const running = startServer(7331, installation.dbPath, {
         context: ctx,
         now: () => now,
         codexProbeRunner: runner,

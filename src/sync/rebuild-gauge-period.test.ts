@@ -6,6 +6,7 @@ import path from "node:path";
 import { ingestGaugesAsync } from "../ingest/gauges";
 import { createTestDatabase, emptyAccountsDocument } from "./test-support";
 import { createProbeCollection } from "../db/probe-facts";
+import { childErrors } from "../test-output";
 
 const RANGE_START = "2026-09-02T00:00:00.000000Z";
 const RANGE_END = "2026-09-02T23:59:59.999999Z";
@@ -100,7 +101,7 @@ for (const canonical of [false, true]) test(`a ranged ${canonical ? "canonical" 
       const [exit, stdout, stderr] = await Promise.all([
         child.exited,
         new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
+        childErrors(child.stderr),
       ]).finally(() => clearTimeout(timeout));
       expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
       const line = stdout.split(/\r?\n/).find(value => value.startsWith("TOKENATLAS_SYNC_RESULT:"));

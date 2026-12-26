@@ -43,11 +43,20 @@ async function startOnce(root: string, consent?: { limit_readings: boolean; clou
       headers: { "content-type": "application/json" }, body: JSON.stringify(consent) })).json()).locations_confirmed;
     // Probes are first scheduled 3 and 4 seconds after the start.
     await new Promise(resolve => setTimeout(resolve, 6500));
-    // Accepted consent may have started the first import in another process.
+    // Accepted consent may have started the first import in another process. It has two runs, collection and
+    // import, with no active run between them; closing the server in that gap would start the second one on a
+    // closed database. Before consent this route is refused and nothing runs.
     const sync = await import(${JSON.stringify(path.join(import.meta.dir, "server-sync.ts"))});
-    await sync.activeSyncCompletion;
+    const importing = async () => (await (await fetch(base + "/api/sync")).json()).bootstrap?.running === true;
+    // The request comes first: nothing may start between the last check and close().
+    while (await importing() || sync.activeSyncCompletion) {
+      await sync.activeSyncCompletion;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
     running.close();
-    process.stdout.write(JSON.stringify({ outbound, codexPolls, login, confirmed, preview }));
+    await new Promise(resolve => process.stdout.write(JSON.stringify({ outbound, codexPolls, login, confirmed, preview }), resolve));
+    // Under load the closed server occasionally keeps the process alive; this test is about network access.
+    process.exit(0);
   `);
   const profile = path.join(root, "profile");
   const child = Bun.spawn([process.execPath, script], {

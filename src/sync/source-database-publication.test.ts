@@ -6,6 +6,7 @@ import { Database } from "../db/sqlite";
 import { publishSourceDatabase, SourceDatabasePublicationConflict } from "./source-database-publication";
 import { archivePublicationPaths } from "./archive-publication";
 import { SyncFileQueue, acceptedArchiveFingerprint } from "./file-queue";
+import { childErrors } from "../test-output";
 
 const roots: string[] = [];
 afterAll(() => {Bun.gc(true); for (const root of roots) fs.rmSync(root,{recursive:true,force:true,maxRetries:5});});
@@ -151,7 +152,7 @@ test("restart uses only local checkpoint metadata for unchanged source, without 
     f.run(); fs.rmSync(f.env.TOKENATLAS_TEMP_DIR,{recursive:true});
     const script = `import {publishSourceDatabase} from ${JSON.stringify(path.resolve(import.meta.dir,"source-database-publication.ts"))}; console.log(JSON.stringify(publishSourceDatabase(${JSON.stringify(f.source)},${JSON.stringify(f.destination)},"opencode",${JSON.stringify(f.options)})));`;
     const child = Bun.spawn([process.execPath,"--eval",script],{stdout:"pipe",stderr:"pipe"});
-    const [code,output,stderr] = await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const [code,output,stderr] = await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);
     expect({code,stderr}).toEqual({code:0,stderr:""});
     expect(JSON.parse(output)).toMatchObject({status:"unchanged",stable:true});
     expect(fs.existsSync(f.env.TOKENATLAS_TEMP_DIR)).toBeFalse();

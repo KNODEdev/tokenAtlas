@@ -40,8 +40,13 @@ async function run(root: string, phase: Phase): Promise<Report> {
       if (!s.running && s.bootstrap?.stage === "complete" && s.bootstrap?.ok === true) return; await sleep(100); }
       throw new Error("import did not complete: " + JSON.stringify((await sync()).bootstrap)); };
     const report = { phase };
-    if (phase === "reference" || phase === "pause")
+    if (phase === "reference" || phase === "pause") {
+      // The first-run screen records the access choice before it releases the folders.
+      const consent = await fetch(base + "/api/onboarding", { method: "POST", headers: json, body: JSON.stringify({
+        access: { localHistory: true, accountLimits: false, cloudHistory: false, prices: false } }) });
+      if (!consent.ok) throw new Error("consent refused: " + await consent.text());
       await fetch(base + "/api/setup/confirm", { method: "POST", headers: json, body: JSON.stringify({ limit_readings: false, cloud_import: false }) });
+    }
     if (phase === "reference") { await complete(); report.rows = rows(); }
     if (phase === "pause") {
       for (let i = 0; i < 600 && archived() === 0; i++) await sleep(20);
