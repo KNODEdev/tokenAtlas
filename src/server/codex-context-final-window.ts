@@ -10,6 +10,7 @@ import {contextAmount,type ContextEvent} from "../db/codex-context-producer";
 import {rational,add,multiply,divide,subtract,type Rational} from "../db/price-ledger-exact";
 import {codexReferenceValuation,codexLedgerReferenceRevision} from "../db/codex-ledger-reference";
 import {codexWindowAdapter} from "./codex-window-comparison";
+import {codexOwnedRanges} from "./window-usage-events";
 import {populateMeterWindows,registerWindowShell,emptyWindowUsage} from "./subscription-window-comparison";
 import {addReferenceValuation} from "./subscription-revaluation";
 import type {WindowSums,WindowSlice} from "./window-usage-contracts";
@@ -31,10 +32,11 @@ export function finalContextPolicy(rates:RateCard){const ledger=codexLedgerReadC
 export function computeFinalContextWindow(db:Database,rates:RateCard,row:FinalWindowSource,subscriptions:readonly IdentityDeclaration[],referenceDay:string){
   const ledger=finalContextPolicy(rates),config=prepareCodexPricing(resolveCodexAccountingConfig(rates)),resolver=loadAccountResolver(db,subscriptions);
   const manual=row.window_id.startsWith("manual:"),from=Date.parse(row.start_ts)+(manual?1:0),until=Date.parse(row.end_ts)+(manual?1:0);
-  const events=readCodexEventRange(db,config,new Date(from).toISOString(),new Date(until).toISOString(),event=>resolveCodexLedgerEventOwner(resolver,event),ledger,{canonical:true})
-    .filter(event=>event.account===row.account);
-  const saved=new Map((db.query(`SELECT p.* FROM codex_price_ledger_events e INDEXED BY codex_price_ledger_events_time
-    JOIN codex_context_events p ON p.event_id=e.id WHERE e.instant_ms>=? AND e.instant_ms<?`).all(from,until) as ContextEvent[]).map(value=>[value.event_id,value]));
+  // Only this account's calls are loaded: a month of every account's took gigabytes, mostly to be filtered out.
+  const events=readCodexEventRange(db,config,new Date(from).toISOString(),new Date(until).toISOString(),event=>resolveCodexLedgerEventOwner(resolver,event),ledger,
+    {owned:codexOwnedRanges(db,resolver,row.account),canonical:true}).filter(event=>event.account===row.account);
+  const saved=new Map((db.query("SELECT p.* FROM json_each(?) k JOIN codex_context_events p ON p.event_id=k.value")
+    .all(JSON.stringify(events.map(event=>Number(event.id)))) as ContextEvent[]).map(value=>[value.event_id,value]));
   const window=limitWindowFromRow(row),shell=registerWindowShell(window,window.window_minutes);
   const earlier=(db.query("SELECT * FROM limit_windows WHERE provider='codex' AND account=? AND counter=? AND seq<? AND start_ts<? AND end_ts>? ORDER BY seq")
     .all(row.account,row.counter,row.seq,row.end_ts,row.start_ts) as LimitWindowRow[]).map(value=>{const window=limitWindowFromRow(value);return registerWindowShell(window,window.window_minutes);});

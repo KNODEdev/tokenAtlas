@@ -10,6 +10,7 @@ import { contextRequested } from "./codex-context-preview";
 import { directReadHandler, type DirectReadAnswer, type DirectReadWork } from "./direct-read";
 import { cycleBatchRows } from "./data-read";
 import { syncReadRows } from "./read-refresh";
+import { heapCollector } from "./worker-heap";
 
 
 /**
@@ -27,9 +28,14 @@ const connection = (dbPath: string) => {
   open = { path: dbPath, db };
   return db;
 };
+const collectHeap = heapCollector();
 worker.onmessage = async (message: MessageEvent<DirectReadWork | { close: true }>) => {
   if (message.data.close) { open?.db.close(); open = null; worker.postMessage({ closed: true }); return; }
-  const work = message.data;
+  await answerRead(message.data);
+  collectHeap();
+};
+/** Posts one answer; what it was built from is unreachable once this returns. */
+async function answerRead(work: DirectReadWork): Promise<void> {
   let answer: DirectReadAnswer;
   try {
     const url = new URL(work.url, "http://local");
@@ -55,4 +61,4 @@ worker.onmessage = async (message: MessageEvent<DirectReadWork | { close: true }
     answer = { error: error instanceof Error ? error.message : String(error) };
   } finally { setTransactionContext(""); }
   worker.postMessage(answer);
-};
+}

@@ -21,6 +21,7 @@ import { readsWindowSums } from "./data-views";
 import { contextRequested } from "./codex-context-preview";
 import { WINDOW_SCREENS } from "./window-screens";
 import { PREPARED_AT_HEADER } from "./data-clock";
+import { heapCollector } from "./worker-heap";
 
 /** One answer of the exception list (data-read.ts) the worker computes from the current rows. */
 export type AnalysisRequest = { kind: "view"; url: string }
@@ -74,12 +75,17 @@ const connection = (dbPath: string) => {
   open = { path: dbPath, db };
   return db;
 };
+const collectHeap = heapCollector();
 worker.onmessage = async (message: MessageEvent<DataWork | { close: true }>) => {
   if ("close" in message.data) { open?.db.close(); open = null; worker.postMessage({ closed: true }); return; }
+  await answer(message.data);
+  collectHeap();
+};
+/** Posts one answer; what it was built from is unreachable once this returns. */
+async function answer(work: DataWork): Promise<void> {
   let db: Database | undefined;
   let response: { report: AnalysisReport; snapshot?: AnalysisSnapshot } | { error: string; pending?: boolean };
   try {
-    const work = message.data;
     setTransactionContext(describeRequest(work.request));
     // An answer is computed from the rows the background producers published; it writes nothing.
     db = connection(work.dbPath);
@@ -108,4 +114,4 @@ worker.onmessage = async (message: MessageEvent<DataWork | { close: true }>) => 
         ? { pending: true } : {}) };
   } finally { setTransactionContext(""); }
   worker.postMessage(response);
-};
+}

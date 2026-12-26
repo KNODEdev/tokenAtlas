@@ -18,6 +18,7 @@ import { fixCodexLedgerRules } from "../db/codex-ledger-adapters";
 import type { WindowAnswer } from "../db/window-answers";
 import { NativeFirstTokenReader } from "./first-token-producer";
 import { IdleTurnGate } from "./idle-turn-gate";
+import { heapCollector } from "./worker-heap";
 
 /**
  * The background writer thread (U2.1): one connection, one turn per message, the jobs of
@@ -54,8 +55,16 @@ const gate = new IdleTurnGate(db);
 /** An archive verification cycle is under way: it continues while the database is idle. */
 let verifyingFiles = false;
 const firstTokenReader = new NativeFirstTokenReader(() => parentPort!.postMessage({ type: "first-token-ready", inFlight: firstTokenReader.running }));
-parentPort!.on("message", async (message: { config: CurrentConfig; firstTokenOnly?: boolean; journal?: JournalDeliveryTarget | null; answers?: WindowAnswer[] } | { close: true }) => {
+interface TurnMessage { config: CurrentConfig; firstTokenOnly?: boolean; journal?: JournalDeliveryTarget | null; answers?: WindowAnswer[] }
+const collectHeap = heapCollector();
+parentPort!.on("message", async (message: TurnMessage | { close: true }) => {
   if ("close" in message) { void firstTokenReader.close().finally(() => { db.close(); parentPort!.close(); }); return; }
+  await runTurn(message);
+  // After a sync the turns of a backlog follow each other without a pause, and their garbage piled up to gigabytes.
+  collectHeap();
+});
+/** Runs one turn and posts its result; the write lease is given back before it returns. */
+async function runTurn(message: TurnMessage): Promise<void> {
   try {
     if (!accessAllowed(options.dbPath)) {
       parentPort!.postMessage({ catchUpNeeded: false, errors: {} } satisfies AnalysisMaintenanceResult); return;
@@ -109,4 +118,4 @@ parentPort!.on("message", async (message: { config: CurrentConfig; firstTokenOnl
   } catch (error) {
     parentPort!.postMessage({ catchUpNeeded: false, errors: { turn: error instanceof Error ? error.message : String(error) } } satisfies AnalysisMaintenanceResult);
   }
-});
+}
