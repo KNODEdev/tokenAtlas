@@ -52,6 +52,31 @@ function minimalSnapshotDatabase(filePath: string): void {
 }
 
 describe("local snapshot publication flow", () => {
+  test("only a newly published snapshot is stored compressed, under its final name", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tokenatlas-snapshot-compact-"));
+    roots.push(root);
+    const dbPath = path.join(root, "atlas.sqlite"), poolPath = path.join(root, "pool"), compacted: string[] = [];
+    minimalSnapshotDatabase(dbPath);
+    const publish = () => publishAtlasSnapshot({ dbPath, poolPath, archiveRoot: root, mode: "manual",
+      compactStorage: (file) => { compacted.push(file); expect(fs.existsSync(file)).toBe(true); } });
+    const created = publish();
+    expect(created.status).toBe("created");
+    expect(publish().status).toBe("reused");
+    expect(compacted).toEqual([created.databasePath!]);
+  });
+
+  test.skipIf(process.platform !== "win32")("a snapshot stored compressed by Windows still validates in full", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tokenatlas-snapshot-lzx-"));
+    roots.push(root);
+    const dbPath = path.join(root, "atlas.sqlite"), poolPath = path.join(root, "pool");
+    minimalSnapshotDatabase(dbPath);
+    const created = publishAtlasSnapshot({ dbPath, poolPath, archiveRoot: root, mode: "manual" });
+    const compact = Bun.spawnSync(["compact.exe", "/C", "/EXE:LZX", path.win32.normalize(created.databasePath!)]);
+    expect(compact.exitCode).toBe(0);
+    const [candidate] = discoverAtlasSnapshotCandidates(poolPath);
+    expect(candidate).toMatchObject({ snapshotId: created.snapshotId!, valid: true, errors: [] });
+  });
+
   test("backs up committed WAL, preserves free pages and rowids, and excludes an uncommitted write", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "tokenatlas-snapshot-wal-"));
     roots.push(root);

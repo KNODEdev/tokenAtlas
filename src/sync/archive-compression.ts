@@ -41,6 +41,8 @@ const jobIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0
 const missing = (cause: unknown) => (cause as NodeJS.ErrnoException)?.code === "ENOENT";
 const exactCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const digestPattern = /^[a-f0-9]{64}$/;
+/** Cloud sync appends to these files in place and the native reader opens both as plain text. */
+const cloudSession = (relative: string) => /^claude\/.+\.(?:events|session)\.jsonl$/i.test(relative);
 const eligible = (relative: string) => !!archiveCodecSource(relative) && /\.jsonl$/i.test(relative) && isRecoverableArchiveSource(relative);
 
 /** Existing installations stay Codex-only until additional providers are explicitly selected. */
@@ -85,7 +87,7 @@ export function planArchiveCompression(options: ArchiveCompressionOptions, now =
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) { walk(file); continue; }
       const relative = path.relative(root, file).split(path.sep).join("/");
-      if (!entry.isFile() || !eligible(relative)) continue;
+      if (!entry.isFile() || !eligible(relative) || cloudSession(relative)) continue;
       checkedFile(root, relative);
       const stamp = fileStamp(file), stat = fs.statSync(file);
       if (!stamp || stat.mtimeMs > cutoff) continue;
@@ -191,6 +193,8 @@ function compressOne(options: ArchiveCompressionOptions, entry: PlannedFile, che
   if (previous?.status === "skipped") return previous;
   const source = checkedFile(options.archiveRoot, entry.relative), destination = `${source}.zst`;
   if (previous?.status === "compressed") { notify(source, destination); return previous; }
+  // A plan saved before cloud sessions were excluded may still name one.
+  if (!previous && cloudSession(entry.relative)) return { status: "skipped", reason: "cloud sessions stay uncompressed" };
   const stamp = fileStamp(source);
   if (!stamp) {
     if (!previous?.proof) {
