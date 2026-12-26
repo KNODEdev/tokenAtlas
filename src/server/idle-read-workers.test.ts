@@ -44,6 +44,22 @@ test("excess idle workers release their database, keep one warm reader, and canc
   await f.pool.close(); expect(f.retired()).toBe(3); expect(f.timers.size).toBe(0);
 });
 
+test("a worker retired after its answer closes at once, even as the only one, and shutdown waits for it", async () => {
+  const f = fixture(), heavy = f.worker(), warm = f.worker();
+  f.workers[0]!.responsive = false;
+  f.pool.push(warm);
+  f.pool.retire(heavy);
+  expect(f.retired()).toBe(1); expect(f.pool.size).toBe(1);
+  expect(f.workers.map(worker => worker.closed)).toEqual([1, 0]);
+  expect(f.pool.pop()).toBe(warm); expect(f.pool.pop()).toBeUndefined();
+  let closed = false;
+  const closing = f.pool.close().then(() => { closed = true; });
+  await Promise.resolve(); expect(closed).toBe(false);
+  await f.advance(1000); await closing;
+  expect(f.workers.map(worker => worker.terminated)).toEqual([1, 0]);
+  expect(f.retired()).toBe(1); expect(f.timers.size).toBe(0);
+});
+
 test("shutdown waits for a retiring worker and forces an unresponsive idle reader closed", async () => {
   const f = fixture(), one = f.worker(), two = f.worker();
   f.workers[0]!.responsive = false;

@@ -157,6 +157,8 @@ const WORKERS = 3;
 /**
  * The reports that take up to a gigabyte while they are built, or many seconds. At most `HEAVY_WORKERS` of them run
  * at once, whoever asked: it bounds the server's memory and leaves a worker to the screens that build in moments.
+ * Their worker is closed after the answer: a collection empties its heap, but only its end returns the 140-380 MB
+ * the allocator and SQLite keep. A new worker starts in about 0.1 s, against the seconds such a report takes.
  */
 const HEAVY_REPORTS: ReadonlySet<string> = new Set(["/api/codex-accounting", "/api/subscription-accounting",
   "/api/history-coverage", "/api/planhealth", "/api/source-health"]);
@@ -227,7 +229,9 @@ export function createDataRead(workerFactory = createDataReadWorker,
     const finish = (message: WorkerMessage | null, broken: boolean) => {
       clearTimeout(job.timeout); thread.onmessage = null; thread.onerror = null;
       if (!busy.delete(thread)) return;
-      if (broken || stopped) { thread.terminate(); started--; } else idle.push(thread);
+      if (broken || stopped) { thread.terminate(); started--; }
+      else if (job.heavy) idle.retire(thread);
+      else idle.push(thread);
       job.finish(message);
       dispatch();
     };
