@@ -1,10 +1,11 @@
 import { advanceFirstTokenTimes } from "./first-token-producer";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { ensureWindowAnswersSchema, readWindowAnswer, windowAnswerMarkSeq } from "../db/window-answers";
 import { installAnalysisTracking } from "../db/analysis";
 import { BacklogProgress, ProgressRegistry } from "../sync/progress";
-import { createClaudeCodeAcceptanceFixture } from "./claude-code-capacity.fixture";
+import { ACCOUNTS, createClaudeCodeAcceptanceFixture } from "./claude-code-capacity.fixture";
 import { runBackgroundTurn, type BackgroundTurn } from "./background-jobs";
+import { CLAUDE_CARD_METADATA_SCHEMA } from "../db/claude-card-metadata";
 import { analysisRebuildStatus, queueAnalysisRebuild } from "./analysis-rebuild";
 import { installFirstTokenTracking } from "../db/first-token";
 import { codexFirstTokenAdapter } from "../providers/first-token/codex";
@@ -152,3 +153,26 @@ test("a denied source scope leaves native source work queued without reading its
     expect(before.length).toBeGreaterThan(0);
   } finally {fixture.teardown();}
 });
+
+test("the card's short steps share one turn and stop at its time or when the writer is wanted", () => {
+  const fixture = withEmptyCodexSource(createClaudeCodeAcceptanceFixture());
+  // A stopped clock: only the turn's time budget and the writer decide, never this machine's speed.
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  try {
+    const { db } = fixture, config = { subscriptions: Object.values(ACCOUNTS).map(id => ({ id, vendor: "claude" })), sources: [] };
+    db.exec(CLAUDE_CARD_METADATA_SCHEMA);
+    const run = (turnMs: number, canWrite?: () => boolean) => runBackgroundTurn({ ...turnOf(fixture, canWrite), turnMs, config });
+    const count = (table: string) => (db.query(`SELECT COUNT(*) n FROM ${table}`).get() as { n: number }).n;
+    // The writer is wanted once the first account's step is stored, so the second account waits.
+    run(2000, () => count("claude_card_state") === 0);
+    expect(count("claude_card_state")).toBe(1);
+    run(2000);
+    expect(count("claude_card_state")).toBe(2);
+    for (let i = 0; i < 5; i++) db.query("INSERT INTO claude_card_component_work VALUES(?,?,NULL,NULL)").run(ACCOUNTS.a, `invalid:${i}`);
+    // No time for a backlog: at most one step, and the next turn goes on.
+    expect(run(0).catchUpNeeded).toBe(true);
+    expect(count("claude_card_component_work")).toBeGreaterThanOrEqual(4);
+    run(2000);
+    expect(count("claude_card_component_work") + count("claude_card_dirty_ranges")).toBe(0);
+  } finally { clock.mockRestore(); fixture.teardown(); }
+}, 30000);
