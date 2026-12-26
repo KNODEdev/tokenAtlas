@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createTestDatabase, emptyAccountsDocument } from "./test-support";
 import { removeTestFixture } from "../test-cleanup";
+import { childErrors } from "../test-output";
 
 for (const scenario of ["no record", "same store", "another store", "replacement not delivered yet"] as const) {
   test(`queued vanished gauge journal: ${scenario}`, async () => {
@@ -101,7 +102,7 @@ for (const scenario of ["no record", "same store", "another store", "replacement
           APPDATA: path.join(fixture.directory, "missing-appdata"), LOCALAPPDATA: path.join(fixture.directory, "missing-local"),
         }, stdout: "pipe", stderr: "pipe",
       });
-      const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)]);
       expect({ exit, err }).toEqual({ exit: 0, err: "" });
       expect(out).toContain("SUPERSEDED_QUEUE_PASS");
     } finally {

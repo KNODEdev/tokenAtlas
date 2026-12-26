@@ -3,7 +3,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { Database } from "../../src/db/sqlite";
 import { ensureCodexSchema } from "../../src/ingest/codex";
-import { createTestDatabase } from "../../src/sync/test-support";
+import { confirmLocalHistory, createTestDatabase } from "../../src/sync/test-support";
 import { SyncCoordinator } from "../../src/sync/coordinator";
 import { ARCHIVE_ROOT, HOME_DIR, toArchiveLogicalPath } from "../../src/config/paths";
 import { ensureArchiveIdentity } from "../../src/sync/archive-inventory";
@@ -34,7 +34,7 @@ fs.mkdirSync(path.dirname(source), { recursive: true }); fs.mkdirSync(ARCHIVE_RO
 ensureArchiveIdentity(ARCHIVE_ROOT); fs.writeFileSync(source, text);
 const fixture = createTestDatabase();
 const baseline = new Database(fixture.dbPath); ensureCodexSchema(baseline); baseline.close();
-const dbPath = path.join(root, "copy.sqlite"); fs.copyFileSync(fixture.dbPath, dbPath);
+const dbPath = path.join(root, "copy.sqlite"); fs.copyFileSync(fixture.dbPath, dbPath); confirmLocalHistory(dbPath);
 const provenance = { verified_at: "2026-01-01", sources: ["https://example.com/fixture"], confidence: "official" as const };
 const policy: CodexLedgerPolicy = { version: 1, tiers: ["standard"], mappings: [{ id: "default", raw_value: "default", tier: "standard" }],
   base_rules: (["api_equivalent_usd", "chatgpt_credits"] as const).map(billing_basis => ({ id: billing_basis, model: "m", billing_basis,

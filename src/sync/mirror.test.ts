@@ -5,6 +5,7 @@ import path from "node:path";
 import { copyFileToArchive, isMissingSourceError } from "./mirror";
 import { ensureArchiveIdentity } from "./archive-inventory";
 import { removeTestFixture } from "../test-cleanup";
+import { childErrors } from "../test-output";
 
 test("mirror retries a destination that changes on its first inspection", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-mirror-retry-"));
@@ -142,7 +143,7 @@ test("Codex mirror visits each source/destination pair once", async () => {
     const [exit, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
+      childErrors(child.stderr),
     ]);
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
     const result = JSON.parse(stdout.trim()) as { result: unknown; calls: Array<{ source: string; destination: string }>;

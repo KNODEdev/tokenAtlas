@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { Database } from "../../src/db/sqlite";
-import { createTestDatabase } from "../../src/sync/test-support";
+import { confirmLocalHistory, createTestDatabase } from "../../src/sync/test-support";
 import { SyncCoordinator } from "../../src/sync/coordinator";
 import { ARCHIVE_ROOT, ARCHIVE_LOGICAL_ROOT, HOME_DIR, toArchiveLogicalPath } from "../../src/config/paths";
 import { ensureArchiveIdentity } from "../../src/sync/archive-inventory";
@@ -26,7 +26,7 @@ const grok=(id:string,tokens=100)=>line({params:{sessionId:"session",_meta:{agen
 const report:Record<string,unknown>={entry:"SyncCoordinator → production mirror/adapters → usage ledger",mode:"isolated fixture copies",
   sample:"two providers, one conversation and 1→2 calls each",excludes:"live data, real OneDrive transport, full startup timing"};
 for(const vendor of ["claude","grok"] as const) {
-  const fixture=createTestDatabase(), dbPath=path.join(root,vendor+".sqlite");fs.copyFileSync(fixture.dbPath,dbPath);
+  const fixture=createTestDatabase(), dbPath=path.join(root,vendor+".sqlite");fs.copyFileSync(fixture.dbPath,dbPath);confirmLocalHistory(dbPath);
   const source=vendor==="claude"?path.join(HOME_DIR,".claude","projects","project","session.jsonl")
     :path.join(HOME_DIR,".grok","sessions","repo","session","updates.jsonl");
   const archived=vendor==="claude"?path.join(ARCHIVE_ROOT,vendor,"PC","project","session.jsonl")

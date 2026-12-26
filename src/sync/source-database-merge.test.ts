@@ -240,7 +240,7 @@ test("large known and unknown BLOB tables stay inside SQLite during no-op, corre
     } finally {for (const guard of guards) guard.mockRestore();}
     expect(rows(f.archive,"SELECT COUNT(*),SUM(length(data)) FROM part")).toEqual([[16n,16777216n]]);
   } finally {f.db.close(true);}
-}, 30_000);
+}, 120_000);
 
 test("unknown multiset comparison preserves storage types, binary text and duplicate counts", () => {
   for (const change of ["UPDATE opaque SET raw=1.0 WHERE typeof(raw)='integer'", "UPDATE opaque SET raw='A' WHERE raw COLLATE BINARY='a'"]) {

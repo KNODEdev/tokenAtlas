@@ -1,2 +1,2 @@
 [test]
-preload = ["./scripts/test-environment.ts"]
+preload = ["./scripts/test-environment.ts", "./scripts/test-timeout.ts"]

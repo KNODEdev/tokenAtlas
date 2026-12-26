@@ -6,6 +6,7 @@ import { scanCodexProfiles } from "./codex-identity";
 import { scanVendorProfiles } from "./vendor-identity";
 import { profileMirrorTargets, vendorLocalSourceRoots } from "../sync/mirror";
 import { HOME_DIR, MACHINE, LOGIN } from "../config/paths";
+import { childErrors } from "../test-output";
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 function fixture() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-profile-move-")); dirs.push(root); return root; }
@@ -61,6 +62,6 @@ test("saving a moved profile preserves account metadata and changes only the phy
   ].join("\n");
   const file = path.join(root, "test-save.ts"); fs.writeFileSync(file, script);
   const proc = Bun.spawn([process.execPath, file], { env: { ...process.env, TOKENATLAS_CONFIG: config, TOKENATLAS_ARCHIVE: path.join(root, "archive"), TOKENATLAS_LOCAL_STATE: path.join(root, "state") }, stdout: "pipe", stderr: "pipe" });
-  const stderr = await new Response(proc.stderr).text();
+  const stderr = await childErrors(proc.stderr);
   expect({ exit: await proc.exited, stderr }).toEqual({ exit: 0, stderr: "" });
 });

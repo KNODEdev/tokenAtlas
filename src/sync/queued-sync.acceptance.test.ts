@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { emptyAccountsDocument } from "./test-support";
+import { childErrors } from "../test-output";
 
 test("production queued Claude sync preserves unchanged facts through append, correction, restart and missing archive", async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"ta-queued-acceptance-"));
@@ -17,6 +18,7 @@ test("production queued Claude sync preserves unchanged facts through append, co
     import { Database } from ${JSON.stringify(module("../db/sqlite.ts"))};
     import { drizzle } from "drizzle-orm/bun-sqlite";
     import { applyDrizzleMigrations } from ${JSON.stringify(module("../db/migrate.ts"))};
+    import { confirmLocalHistory } from ${JSON.stringify(module("./test-support.ts"))};
     import { SyncCoordinator } from ${JSON.stringify(module("./coordinator.ts"))};
     import { SyncFileQueue } from ${JSON.stringify(module("./file-queue.ts"))};
     import { syncFileRoots } from ${JSON.stringify(module("./mirror.ts"))};
@@ -30,7 +32,7 @@ test("production queued Claude sync preserves unchanged facts through append, co
       message:{id,model:"claude-sonnet",usage:{input_tokens:tokens,output_tokens:1}}})+"\\n";
     const old=line("old","2026-03-01T10:00:00Z",11);
     fs.writeFileSync(source,old);
-    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));
+    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));confirmLocalHistory(dbPath);
     let stages=0;
     const open=()=>new SyncCoordinator({dbPath,rootDir:process.cwd(),prepareStage:()=>{stages++;},
       ensureStagingRoot:(directory:string)=>{stages++;fs.mkdirSync(directory,{recursive:true});},refreshDerived:()=>{}});
@@ -146,7 +148,7 @@ test("production queued Claude sync preserves unchanged facts through append, co
     TOKENATLAS_ARCHIVE:archive,TOKENATLAS_CONFIG:config,TOKENATLAS_LOCAL_STATE:path.join(root,"state"),TOKENATLAS_DB:path.join(root,"atlas.sqlite"),
     TOKENATLAS_MACHINE:"FIXTURE",TOKENATLAS_LOGIN:"fixture",USERPROFILE:home,HOME:home,APPDATA:path.join(home,"AppData","Roaming")},stdout:"pipe",stderr:"pipe"});
   try {
-    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);
     expect({exit,stderr,stdout}).toMatchObject({exit:0,stderr:""});expect(stdout).toContain("QUEUED_ACCEPTANCE_PASS");
   } finally {
     await child.exited;

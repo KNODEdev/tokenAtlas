@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Database } from "../db/sqlite";
 import { currentAtlasSchemaVersion } from "../db/snapshot";
+import { childErrors } from "../test-output";
 
 test("startup rejects legacy accounts before creating or migrating the database", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-accounts-startup-"));
@@ -20,7 +21,7 @@ test("startup rejects legacy accounts before creating or migrating the database"
   try {
     const child = Bun.spawn([process.execPath, script], {env:{...process.env,TOKENATLAS_CONFIG:config,
       TOKENATLAS_ARCHIVE:path.join(root,"archive"),TOKENATLAS_LOCAL_STATE:path.join(root,"state")},stdout:"pipe",stderr:"pipe"});
-    const [code, stderr] = await Promise.all([child.exited,new Response(child.stderr).text()]);
+    const [code, stderr] = await Promise.all([child.exited,childErrors(child.stderr)]);
     expect({code,stderr}).toEqual({code:0,stderr:""});
     expect(fs.existsSync(database)).toBe(false);
   } finally { fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:50}); }
@@ -48,7 +49,7 @@ test("server refuses a populated index awaiting migration before bootstrap can r
     const run = async () => {
       const child = Bun.spawn([process.execPath, script], {env:{...process.env,TOKENATLAS_CONFIG:config,
         TOKENATLAS_ARCHIVE:path.join(root,"archive"),TOKENATLAS_LOCAL_STATE:path.join(root,"state")},stdout:"pipe",stderr:"pipe"});
-      const [code, stderr] = await Promise.all([child.exited,new Response(child.stderr).text()]);
+      const [code, stderr] = await Promise.all([child.exited,childErrors(child.stderr)]);
       return {code,stderr};
     };
     const {code,stderr} = await run();

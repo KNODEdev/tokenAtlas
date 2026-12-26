@@ -19,6 +19,7 @@ import { removeTestFixture } from "../test-cleanup";
 import { ARCHIVE_LOGICAL_ROOT } from "../config/paths";
 import { ACCOUNT_PERIODS, replaceDeclaredPeriods } from "../db/period-store";
 import { splitProbeReaderFixtureConfig } from "../server/probe-reader.fixture";
+import { childErrors } from "../test-output";
 
 const moduleUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(import.meta.dir, file)).href);
 const declarations = ["MAIN", "LAPTOP"].map(machine => ({ id: "one", vendor: "codex", machine,
@@ -81,7 +82,7 @@ async function produce(dbPath: string, archiveRoot: string, machine: string, ts:
   const child = Bun.spawn([process.execPath, "--eval", code], { stdout: "pipe", stderr: "pipe",
     env: { ...process.env, TOKENATLAS_MACHINE: machine, TOKENATLAS_LOGIN: "fixture",
       TOKENATLAS_DB: dbPath, TOKENATLAS_ARCHIVE: archiveRoot, TOKENATLAS_CONFIG: path.join(archiveRoot, "config") } });
-  const stdout = new Response(child.stdout).text(); const stderr = new Response(child.stderr).text();
+  const stdout = new Response(child.stdout).text(); const stderr = childErrors(child.stderr);
   const timeout = setTimeout(() => child.kill(), 5000);
   try { expect(await child.exited).toBe(0); await stdout; expect(await stderr).toBe(""); }
   finally { clearTimeout(timeout); if (child.exitCode == null) child.kill(); await child.exited; }

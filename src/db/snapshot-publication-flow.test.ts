@@ -12,6 +12,7 @@ import {
   validateAtlasSnapshotFiles,
 } from "./snapshot";
 import type { StartupUpdate } from "../shared/startup";
+import { childErrors } from "../test-output";
 
 const roots: string[] = [];
 
@@ -234,7 +235,7 @@ describe("local snapshot publication flow", () => {
           failpoints: { ${stage}() { process.exit(17); } } });`);
       const child = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "pipe" });
       const [code, stdout, stderr] = await Promise.all([
-        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+        child.exited, new Response(child.stdout).text(), childErrors(child.stderr),
       ]);
       expect({ code, stdout, stderr }).toEqual({ code: 17, stdout: "", stderr: "" });
       const lease = new Database(path.join(poolPath, ATLAS_SNAPSHOT_PUBLICATION_LEASE), { readonly: true });

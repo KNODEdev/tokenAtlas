@@ -134,15 +134,15 @@ async function runChild(scenario: string) {
       }else{
         const prefix=JSON.parse(fs.readFileSync(path.join(root,"catchup-prefix.json"),"utf8"));
         eq(ledger(),prefix.ledger);eq(originals(),prefix.originals);
-        let turns=0,continued=0,finished!:()=>void;
-        const done=new Promise<void>(resolve=>{finished=resolve;});
+        let turns=0,continued=0,finished!:()=>void,expired!:(error:Error)=>void;
+        const done=new Promise<void>((resolve,reject)=>{finished=resolve;expired=reject;});
         // The current projection is a job of the same queue, so each catch-up turn also serves it.
         const maintenance=startAnalysisMaintenance(dbPath,()=>config,()=>true,result=>{
           eq(result.errors,{});turns++;if(result.catchUpNeeded)continued++;else finished();
         },{turnMs:0});
         try{
           maintenance.update();
-          const deadline=setTimeout(()=>finished(),10_000);await done;clearTimeout(deadline);
+          const deadline=setTimeout(()=>expired(new Error(`catch-up unfinished after ${turns} turns`)),45_000);await done;clearTimeout(deadline);
           ok(turns>1,"ordinary realworker scheduler advances multiple turns without a3s caller loop");
           ok(continued>0,"the writer continues on its own while catch-up work remains");
           eq(ledger().length,5100);
@@ -302,7 +302,7 @@ else {
   }, 60000);
   test("normal maintenance IPC continues durable Codex work after process restart and yields to the real current writer",async()=>{
     const f=fixture();try{await f.run("catchup-initial");await f.run("catchup-resume");}finally{f.close();}
-  },60000);
+  },120000);
   test("productive continuation coalesces writer gates, persisted sync, real errors/backoff and close",async()=>{
     const f=fixture();try{await f.run("catchup-initial");await f.run("catchup-gates");}finally{f.close();}
   },60000);

@@ -8,6 +8,7 @@ import {createTestDatabase} from "./test-support";
 import {ensureArchiveIdentity} from "./archive-inventory";
 import {prepareArchiveCleanupPlan} from "./archive-relocation-cleanup";
 import {relocationOptions} from "../../scripts/archive-relocation";
+import { childErrors } from "../test-output";
 
 const temporary:string[]=[];
 afterEach(()=>{
@@ -32,7 +33,7 @@ async function fixture() {
   const run=async(args:string[])=>{
     const proc=Bun.spawn([process.execPath,"--no-env-file",...args],{env,stdout:"pipe",stderr:"pipe"});
     const watchdog=setTimeout(()=>proc.kill(),20000);
-    const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),new Response(proc.stderr).text()]).finally(()=>clearTimeout(watchdog));
+    const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),childErrors(proc.stderr)]).finally(()=>clearTimeout(watchdog));
     expect({exit,stderr}).toEqual({exit:0,stderr:""});return JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);
   };
   const activated=await run([path.join(import.meta.dir,"archive-relocation-verification-worker.ts"),"activate",source,destination,stateDirectory,created.dbPath,archiveId]);

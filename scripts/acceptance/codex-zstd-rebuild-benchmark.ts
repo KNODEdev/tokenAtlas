@@ -3,7 +3,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Database } from "../../src/db/sqlite";
-import { createTestDatabase } from "../../src/sync/test-support";
+import { confirmLocalHistory, createTestDatabase } from "../../src/sync/test-support";
 import { ensureCodexSchema } from "../../src/ingest/codex";
 import { SyncCoordinator } from "../../src/sync/coordinator";
 import { ARCHIVE_ROOT } from "../../src/config/paths";
@@ -18,7 +18,7 @@ for (const name of ["TOKENATLAS_LOCAL_STATE", "TOKENATLAS_CONFIG", "TOKENATLAS_T
 const fixture = createTestDatabase();
 try {
   const schema = new Database(fixture.dbPath); ensureCodexSchema(schema); schema.close();
-  fs.copyFileSync(fixture.dbPath, process.env.TOKENATLAS_DB!);
+  fs.copyFileSync(fixture.dbPath, process.env.TOKENATLAS_DB!); confirmLocalHistory(process.env.TOKENATLAS_DB!);
   const coordinator = new SyncCoordinator({ dbPath: process.env.TOKENATLAS_DB!, rootDir: process.cwd(),
     configFingerprint: () => "isolated-rebuild-benchmark", refreshDerived: () => {} });
   let elapsedMs: number;

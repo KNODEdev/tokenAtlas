@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { emptyAccountsDocument } from "./test-support";
+import { childErrors } from "../test-output";
 
 // Parser 6 records each call's response time. A database indexed by parser 5 gets the times in place:
 // the files are read again, only `resp_ms` is written, every row keeps its id, and the pass resumes from
@@ -19,6 +20,7 @@ test("Claude response times are imported with parser 6 and filled in place for f
     import { Database } from ${JSON.stringify(module("../db/sqlite.ts"))};
     import { drizzle } from "drizzle-orm/bun-sqlite";
     import { applyDrizzleMigrations } from ${JSON.stringify(module("../db/migrate.ts"))};
+    import { confirmLocalHistory } from ${JSON.stringify(module("./test-support.ts"))};
     import { SyncCoordinator } from ${JSON.stringify(module("./coordinator.ts"))};
     import { SyncFileQueue } from ${JSON.stringify(module("./file-queue.ts"))};
     import { syncFileRoots } from ${JSON.stringify(module("./mirror.ts"))};
@@ -43,7 +45,7 @@ test("Claude response times are imported with parser 6 and filled in place for f
         +line({type:"assistant",uuid:prefix+"-x",parentUuid:"elsewhere",sessionId:prefix,timestamp:at(9000),
           message:{id:prefix+"-orphan",model:"claude-sonnet",stop_reason:"end_turn",usage:{input_tokens:10,output_tokens:5}}});
     };
-    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));
+    const db=new Database(dbPath,{create:true});applyDrizzleMigrations(drizzle(db));confirmLocalHistory(dbPath);
     const coordinator=new SyncCoordinator({dbPath,rootDir:process.cwd(),prepareStage:()=>{},refreshDerived:()=>{}});
     const queue=new SyncFileQueue(archive);
     const signal=(file:string)=>queue.signal(file,syncFileRoots());
@@ -94,7 +96,7 @@ test("Claude response times are imported with parser 6 and filled in place for f
     TOKENATLAS_ARCHIVE:archive,TOKENATLAS_CONFIG:config,TOKENATLAS_LOCAL_STATE:path.join(root,"state"),TOKENATLAS_DB:path.join(root,"atlas.sqlite"),
     TOKENATLAS_MACHINE:"FIXTURE",TOKENATLAS_LOGIN:"fixture",USERPROFILE:home,HOME:home,APPDATA:path.join(home,"AppData","Roaming")},stdout:"pipe",stderr:"pipe"});
   try {
-    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);
     expect({exit,stderr,stdout}).toMatchObject({exit:0,stderr:""});expect(stdout).toContain("CLAUDE_TIMING_PASS");
   } finally {
     await child.exited;

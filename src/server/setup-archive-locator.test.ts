@@ -2,10 +2,11 @@ import { expect,test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { childErrors } from "../test-output";
 
 async function run(script:string,env:Record<string,string|undefined>){
   const proc=Bun.spawn([process.execPath,script],{cwd:process.cwd(),env,stdout:"pipe",stderr:"pipe"});
-  const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),new Response(proc.stderr).text()]);
+  const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),childErrors(proc.stderr)]);
   return {exit,stdout:stdout.trim(),stderr};
 }
 
