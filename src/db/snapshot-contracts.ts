@@ -107,6 +107,8 @@ export interface PublishAtlasSnapshotOptions {
   /** Pre-migration startup can checkpoint under its writer lock and copy the file through the OS. */
   copyMethod?: "file";
   onProgress?: (update: StartupUpdate) => void;
+  /** Reduces the space a newly published snapshot takes; its bytes must read back unchanged. */
+  compactStorage?: (databasePath: string) => void;
   failpoints?: AtlasSnapshotPublishFailpoints;
 }
 
