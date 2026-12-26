@@ -101,6 +101,18 @@ test("every analytical view reads stored rows, is a stored window view, or names
     expect(DATA_VIEWS[route]?.direct).toBe(true);
 });
 
+test("closing while an answer is computed clears its timeout, which would keep the process alive", async () => {
+  const { ctx, close } = fixture(), read = reader(new FakeWorker());
+  const timers = spyOn(globalThis, "setTimeout"), cleared = spyOn(globalThis, "clearTimeout");
+  try {
+    expect((await read(ctx, new Request(url))).status).toBe(202);
+    const index = timers.mock.calls.findIndex(([, delay]) => delay === 600_000);
+    expect(index).toBeGreaterThanOrEqual(0);
+    await read.close();
+    expect(cleared.mock.calls.map(([handle]) => handle)).toContain(timers.mock.results[index]!.value as ReturnType<typeof setTimeout>);
+  } finally { timers.mockRestore(); cleared.mockRestore(); await read.close(); close(); }
+});
+
 test("the first request is a preparation receipt; one job serves every request until it answers", async () => {
   const { ctx, close } = fixture(), worker = new FakeWorker(), read = reader(worker);
   try {

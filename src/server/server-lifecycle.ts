@@ -51,7 +51,7 @@ import { importPaused, saveImportPaused } from "../sync/import-pause";
 import { createAppContext, rebuildSubscriptionMaps } from "./app-context";
 import { refreshCodexDiscovery, refreshVendorDiscovery, probeTargets, runCodexProbePoll, probeSubscriptionGate, currentProbeSubscription } from "./account-probes";
 import { createFetchHandler } from "./api-router";
-import { advanceAnalysisRebuildSources, activeSyncCompletion, startSyncCompletion, needsRemap, stopSyncForPause, undoStoppedFirstFillsAtStartup } from "./server-sync";
+import { advanceAnalysisRebuildSources, activeSyncCompletion, startSyncCompletion, needsRemap, stopSyncForPause, stopSyncForShutdown, trackContextWork, undoStoppedFirstFillsAtStartup } from "./server-sync";
 import { getRemapState, startStartupRemap } from "./server-remap";
 import { resolveSubscription } from "./account-scope";
 
@@ -104,6 +104,7 @@ export function startServer(
     try { applyDrizzleMigrations(empty.db); ensureRawSyncIndexes(empty.sqlite); } finally { empty.sqlite.close(); }
   }
   const ctx = runtime.context ?? createAppContext(customDbPath);
+  ctx.closing = false;
   if (ownsContext) stampOnboardingAdoption(ctx.sqlite);
   const serve = runtime.serve ?? Bun.serve;
   const rawSetTimeout = runtime.setTimeout ?? globalThis.setTimeout;
@@ -249,7 +250,7 @@ export function startServer(
   let bootstrapRetry = false;
   const runQueuedReconciliation = () => {
     // A paused import keeps its queued work for Resume (TALK-001 D12).
-    if (!history() || !reconcileAfterWriter || getRemapState().running || awaitingLocations || importPaused()) return;
+    if (ctx.closing || !history() || !reconcileAfterWriter || getRemapState().running || awaitingLocations || importPaused()) return;
     reconcileAfterWriter = false;
     if (bootstrapCatchUpMode) {
       const mode = bootstrapCatchUpMode;
@@ -278,7 +279,12 @@ export function startServer(
         setFirstImportPending(false);
         void ctx.refreshLiveReadings?.().catch(e => console.warn("[tokenAtlas readings] refresh after the first import failed", e));
       }).catch(() => undefined);
-      void completion.then(({ collection: collectionResult, import: result, complete }) => {
+      void trackContextWork(ctx, completion.then(({ collection: collectionResult, import: result, complete }) => {
+        if (!complete && ctx.closing) {
+          // The unfinished recovery stays recorded; the next start continues it.
+          Object.assign(getAtlasBootstrapState(), { running: false });
+          return;
+        }
         if (!complete && importPaused()) {
           // Stopped by Pause: nothing failed; what was published stays and the rest waits for Resume.
           Object.assign(getAtlasBootstrapState(), { running: false, message: "First import paused", error: null, ok: null });
@@ -315,7 +321,7 @@ export function startServer(
           reconcileAfterWriter = true;
         }
         ctx.syncWatcher?.reconcile();
-      });
+      }));
       return;
     }
     ctx.syncWatcher?.reconcile();
@@ -627,9 +633,12 @@ export function startServer(
     if (history()) { reconcileAfterWriter = true; runQueuedReconciliation(); ctx.syncWatcher?.reconcile(); }
     if (access("cloudHistory") && !awaitingLocations) cloudSessions?.runSoon();
   };
-  const close = () => {
-    if (closed) return;
+  let shutdown = Promise.resolve();
+  /** Resolves when nothing of this server runs any more. Without a sync in flight the database closes at once. */
+  const close = (): Promise<void> => {
+    if (closed) return shutdown;
     closed = true;
+    const syncStopped = stopSyncForShutdown(ctx);
     for (const handle of timeoutHandles) rawClearTimeout(handle);
     for (const handle of intervalHandles) rawClearInterval(handle);
     timeoutHandles.clear();
@@ -637,15 +646,17 @@ export function startServer(
     ctx.claudeLogin?.dispose();
     ctx.syncWatcher?.close();
     syncFiles?.close();
-    void analysisMaintenance?.close();
-    void archiveCompression?.close();
-    void cloudSessions?.close();
-    void relocationVerification?.close();
-    void ctx.archiveMove?.close();
-    void ctx.analysisReader?.close(); void ctx.directReader?.close();
+    const workers = [analysisMaintenance?.close(), archiveCompression?.close(), cloudSessions?.close(),
+      relocationVerification?.close(), ctx.archiveMove?.close(), ctx.analysisReader?.close(), ctx.directReader?.close()];
     const stoppable = server as typeof server & { stop?: (closeActiveConnections?: boolean) => void };
     stoppable.stop?.(true);
-    if (ownsContext) ctx.sqlite.close();
+    const closeDatabase = () => { if (ownsContext) ctx.sqlite.close(); };
+    if (!syncStopped) closeDatabase();
+    shutdown = (async () => {
+      if (syncStopped) { await syncStopped; closeDatabase(); }
+      await Promise.all(workers);
+    })();
+    return shutdown;
   };
   if (ownsContext && process.send && process.argv.includes("--atlas-server-child")) {
     // Both moves hand the supervisor a request and stop this process; it switches and starts a new one.
@@ -659,20 +670,19 @@ export function startServer(
       ctx.databaseRelocating = true;
       process.send!(message);
       closed = true;
+      ctx.closing = true;
       for (const handle of timeoutHandles) rawClearTimeout(handle);
       for (const handle of intervalHandles) rawClearInterval(handle);
       ctx.syncWatcher?.close();
       syncFiles?.close();
       void ctx.analysisReader?.close(); void ctx.directReader?.close();
-      // Allow the accepted response to reach the browser before shutting down the listener.
-      rawSetTimeout(() => {
-        void (async () => {
-          await Promise.all([analysisMaintenance?.close(), archiveCompression?.close(), cloudSessions?.close(),
-            relocationVerification?.close(), ctx.archiveMove?.close()]);
-          ctx.sqlite.close();
-          process.exit(75);
-        })().catch(error => { console.error("[tokenAtlas] Shutdown failed:", error); process.exit(1); });
-      }, 250);
+      // Allow the accepted response to reach the browser before shutting down the listener. A stop meanwhile waits for this.
+      shutdown = new Promise<void>(resolve => { rawSetTimeout(resolve, 250); }).then(async () => {
+        await Promise.all([analysisMaintenance?.close(), archiveCompression?.close(), cloudSessions?.close(),
+          relocationVerification?.close(), ctx.archiveMove?.close()]);
+        ctx.sqlite.close();
+      });
+      void shutdown.then(() => process.exit(75), error => { console.error("[tokenAtlas] Shutdown failed:", error); process.exit(1); });
     };
     ctx.relocateDatabase = destination => restartFor({ type: "relocate-database", destination });
     ctx.archiveMove = createArchiveMove({
