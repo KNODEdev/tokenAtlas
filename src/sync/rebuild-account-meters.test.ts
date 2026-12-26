@@ -10,6 +10,7 @@ import {createProbeCollection,type CanonicalProbe} from "../db/probe-facts";
 import {ingestGaugesAsync} from "../ingest/gauges";
 import {createCodexSchema, createTestDatabase, emptyAccountsDocument} from "./test-support";
 import {removeTestFixture} from "../test-cleanup";
+import { childErrors } from "../test-output";
 
 test.each([false,true])("an account meter rebuild recovers the account's own readings and preserve foreign transport state (ranged=%s)",async(ranged)=>{
   const {directory,dbPath}=createTestDatabase();
@@ -41,7 +42,7 @@ test.each([false,true])("an account meter rebuild recovers the account's own rea
         APPDATA:path.join(directory,"absent-appdata"),LOCALAPPDATA:path.join(directory,"absent-localappdata"),
         USERPROFILE:path.join(directory,"absent-home"),HOME:path.join(directory,"absent-home"),OneDrive:path.join(directory,"absent-cloud"),TOKENATLAS_MACHINE:"fixture-pc",TOKENATLAS_LOGIN:"fixture"},stdout:"pipe",stderr:"pipe"});
     const timer=setTimeout(()=>child.kill(),30_000);
-    const [exit,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]).finally(()=>clearTimeout(timer));
+    const [exit,out,err]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]).finally(()=>clearTimeout(timer));
     expect({exit,err}).toEqual({exit:0,err:""});
     const resultLine=out.split(/\r?\n/).find(row=>row.startsWith("TOKENATLAS_SYNC_RESULT:"));
     expect(resultLine).toBeDefined();

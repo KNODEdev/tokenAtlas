@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { ensureArchiveIdentity } from "../src/sync/archive-inventory";
 import { relocationOptions, runArchiveRelocationCli } from "./archive-relocation";
+import { childErrors } from "../src/test-output";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -24,7 +25,7 @@ test("relocation CLI persists progress, resumes in a fresh process and does not 
       env: { ...process.env, TOKENATLAS_LOCAL_STATE: path.join(root, "local"), TOKENATLAS_ARCHIVE: source, TOKENATLAS_CONFIG: path.join(source, "config") },
       stdout: "pipe", stderr: "pipe",
     });
-  const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)]);
   expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
   const finished = JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);
   expect(finished).toMatchObject({ phase: "ready-to-switch", switched: false, jobId: started.jobId });

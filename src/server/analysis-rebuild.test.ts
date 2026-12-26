@@ -14,6 +14,7 @@ import { stopSyncForShutdown } from "./server-sync";
 import {type SyncRunResult} from "../sync/contracts";
 import { prepareProbeReaderFixture } from "./probe-reader.fixture";
 import { writeRebuildStatusJson } from "../db/rebuild-status";
+import { confirmLocalHistory } from "../sync/test-support";
 
 const now=new Date("2026-09-16T12:00:00Z");
 function fixture(file=":memory:") {
@@ -137,7 +138,7 @@ test("resuming a failed report preserves its generation, completed work and sour
 
 test("required offline sources block summaries durably and resume in the same generation",async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"atlas-rebuild-offline-")),file=path.join(root,"test.sqlite");
-  let db=fixture(file),offline=true;
+  let db=fixture(file),offline=true;confirmLocalHistory(file);
   const runner:NonNullable<AppContext["syncRunner"]>=async(_root,_file,request)=>({
     runId:"source-check",scope:{kind:"all"},mode:"incremental",status:"success",rebuildGeneration:request.rebuildGeneration,
     changedConfigDomains:[],vendors:[{vendor:"claude",status:"success",diagnostics:{

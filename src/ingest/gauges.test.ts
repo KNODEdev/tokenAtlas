@@ -35,7 +35,7 @@ test("journal inventory reports interim checked-file progress and stops before a
   expect(updates).toEqual([[0,2],[1,2],[2,2]]);
   fs.writeFileSync(second, JSON.stringify({journal_version:2,journal_entry_id:randomUUID(),provider:"codex"}) + "\n");
   updates.length = 0;
-  expect(read).toThrow();
+  await expect(read()).rejects.toThrow();
   expect(updates).toEqual([[0,2],[1,2]]);
 });
 
@@ -57,7 +57,7 @@ test("canonical replay keeps raw identity and restamped attribution; separate co
     const before = db.query("SELECT * FROM gauge_files").all(), receipts = db.query("SELECT * FROM gauge_journal_receipts").all();
     const changed = { ...c, payload: { ...c.payload, used_percent: 99 } }; changed.payload_digest = digest(changed.payload);
     fs.appendFileSync(file, envelope(changed) + "\n");
-    expect(ingest).toThrow("counter-identity-conflict");
+    await expect(ingest()).rejects.toThrow("counter-identity-conflict");
     expect(db.query("SELECT * FROM gauge_files").all()).toEqual(before);
     expect(db.query("SELECT * FROM gauge_journal_receipts").all()).toEqual(receipts);
     expect(db.query("SELECT count(*) n FROM probe_fact_conflicts").get()).toEqual({ n: 1 });
@@ -282,7 +282,7 @@ describe("ingestGaugesAsync", () => {
     try {
       const bookmark = db.query("SELECT * FROM gauge_files").all();
       fs.appendFileSync(file, reference.line + "\n");
-      expect(ingest).toThrow("Compact probe base not ingested yet");
+      await expect(ingest()).rejects.toThrow("Compact probe base not ingested yet");
       expect(db.query("SELECT * FROM gauge_files").all()).toEqual(bookmark);
       for (const table of ["probe_counters", "probe_observations", "probe_windows", "gauge_journal_receipts"])
         expect(db.query(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });

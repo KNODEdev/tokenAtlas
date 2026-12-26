@@ -6,6 +6,7 @@ import { ingestGaugesAsync } from "../ingest/gauges";
 import { SUPERSEDED_JOURNALS_FILE } from "../providers/core/journal-files";
 import { removeTestFixture } from "../test-cleanup";
 import { createTestDatabase, emptyAccountsDocument } from "./test-support";
+import { childErrors } from "../test-output";
 
 const MONTH = "probe_windows.2026-09.jsonl";
 const READING = JSON.stringify({ provider: "codex", subject: "fixture-account", ts: "2026-09-01T10:00:00Z",
@@ -37,7 +38,7 @@ async function rebuildAfter(change: (store: string, original: string) => void) {
       APPDATA: path.join(directory, "absent-appdata"), LOCALAPPDATA: path.join(directory, "absent-localappdata") },
     stdout: "pipe", stderr: "pipe" });
   const timeout = setTimeout(() => child.kill(), 30_000);
-  const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+  const [exit, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), childErrors(child.stderr)])
     .finally(() => clearTimeout(timeout));
   expect({ exit, err }).toEqual({ exit: 0, err: "" });
   const line = out.split(/\r?\n/).find(value => value.startsWith("TOKENATLAS_SYNC_RESULT:"));

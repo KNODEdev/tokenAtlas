@@ -4,6 +4,7 @@ import { prepareSourceProfileEdit } from "./source-profile";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { childErrors } from "../test-output";
 
 const config: SourceProfileConfiguration = { revision: "v1", machine: "LAPTOP", login: "sample_a", resolved: [], declarations: [
   { vendor: "codex", machine: "MAIN", home: "C:/archive/MAIN-agy11", source_home: "C:/Users/sample_a/.codex-mr" },
@@ -67,7 +68,7 @@ test("focused save verifies profile identity and preserves unrelated configurati
   try {
     const proc = Bun.spawn([process.execPath, script], { env: { ...process.env, TOKENATLAS_CONFIG: directory,
       TOKENATLAS_ARCHIVE: path.join(root, "archive"), TOKENATLAS_LOCAL_STATE: path.join(root, "state"), TOKENATLAS_MACHINE: "LAPTOP", TOKENATLAS_LOGIN: "sample_a" }, stdout: "pipe", stderr: "pipe" });
-    const stderr = await new Response(proc.stderr).text();
+    const stderr = await childErrors(proc.stderr);
     expect({ exit: await proc.exited, stderr }).toEqual({ exit: 0, stderr: "" });
     const saved = JSON.parse(fs.readFileSync(accounts, "utf8"));
     expect(saved.custom).toEqual(original.custom);
@@ -104,7 +105,7 @@ test("saving an AGY source keeps its declared account separate from Gemini CLI l
   `);
   try {
     const proc = Bun.spawn([process.execPath, script], { env: { ...process.env, TOKENATLAS_CONFIG: directory, TOKENATLAS_ARCHIVE: path.join(root, "archive"), TOKENATLAS_LOCAL_STATE: path.join(root, "state"), TOKENATLAS_MACHINE: "LAPTOP", TOKENATLAS_LOGIN: "sample_a" }, stdout: "pipe", stderr: "pipe" });
-    const stderr = await new Response(proc.stderr).text();
+    const stderr = await childErrors(proc.stderr);
     expect({ exit: await proc.exited, stderr }).toEqual({ exit: 0, stderr: "" });
     const saved = JSON.parse(fs.readFileSync(accounts, "utf8"));
     expect(saved.sources[0]).toMatchObject({ source_home: profile, home: archive });

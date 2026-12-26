@@ -8,6 +8,7 @@ import {createTestDatabase} from "./test-support";
 import {ensureArchiveIdentity} from "./archive-inventory";
 import {SyncFileQueue} from "./file-queue";
 import {removeTestFixture} from "../test-cleanup";
+import { childErrors } from "../test-output";
 
 test("the production runner publishes each provider before selecting the next and preserves pending recovery",async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"atlas-vendor-selection-"));
@@ -59,7 +60,7 @@ test("the production runner publishes each provider before selecting the next an
     const child=Bun.spawn([process.execPath,wrapper,JSON.stringify({dbPath:selected,rootDir:process.cwd(),request:full?{...request,mode:"full"}:request}),mode],{
       cwd:process.cwd(),env:{...env,TOKENATLAS_DB:selected,...(full?{TOKENATLAS_LOCAL_STATE:path.join(root,"reference-state")}:{})},stdout:"pipe",stderr:"pipe"});
     const watchdog=setTimeout(()=>child.kill(),60_000);
-    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);clearTimeout(watchdog);
+    const [exit,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),childErrors(child.stderr)]);clearTimeout(watchdog);
     if(mode==="interrupt"){expect({exit,stderr}).toEqual({exit:73,stderr:""});return null;}
     expect({exit,stderr,stdout}).toMatchObject({exit:0});
     const result=stdout.split(/\r?\n/).find(value=>value.startsWith("TOKENATLAS_SYNC_RESULT:"));expect(result).toBeDefined();

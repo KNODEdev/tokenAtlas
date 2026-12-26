@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import {createHash,randomUUID} from "node:crypto";
 import {createTestDatabase} from "./test-support";
+import { childErrors } from "../test-output";
 
 const temporary:string[]=[];
 afterEach(()=>{
@@ -41,7 +42,7 @@ async function child(f:Fixture,mode:string,jobId="",overrides:Record<string,stri
   const proc=Bun.spawn([process.execPath,"--no-env-file",worker,mode,f.source,f.destination,f.stateDirectory,f.database,f.archiveId,jobId],{
     env:{...f.env,...overrides},stdout:"pipe",stderr:"pipe"});
   const timeout=setTimeout(()=>proc.kill(),20000);
-  const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),new Response(proc.stderr).text()])
+  const [exit,stdout,stderr]=await Promise.all([proc.exited,new Response(proc.stdout).text(),childErrors(proc.stderr)])
     .finally(()=>clearTimeout(timeout));
   return {exit,stdout,stderr};
 }

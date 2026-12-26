@@ -4,6 +4,7 @@ import { removeTestFixture } from "../test-cleanup";
 import os from "node:os";
 import path from "node:path";
 import { pinCanonicalArchiveRoot } from "../config/archive-paths";
+import { childErrors } from "../test-output";
 
 for (const changedLive of [false, true]) {
   test(`a rebuild of a relocated archive publishes logical paths and the reading it made through the physical path${changedLive ? ", even when the file changes afterwards" : ""}`, async () => {
@@ -70,7 +71,7 @@ for (const changedLive of [false, true]) {
         env: { ...process.env, TOKENATLAS_ARCHIVE: moved, TOKENATLAS_CONFIG: path.join(moved, "config"), TOKENATLAS_LOCAL_STATE: path.join(base, "local"), TOKENATLAS_DB: path.join(base, "unused.sqlite") },
         stdout: "pipe", stderr: "pipe",
       });
-      const [stdout, stderr, exit] = await Promise.all([new Response(worker.stdout).text(), new Response(worker.stderr).text(), worker.exited]);
+      const [stdout, stderr, exit] = await Promise.all([new Response(worker.stdout).text(), childErrors(worker.stderr), worker.exited]);
       expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
       expect(stdout).toContain("PASS");
     } finally { removeTestFixture(base, { recursive: true, force: true }); }
