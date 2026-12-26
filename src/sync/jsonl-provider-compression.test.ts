@@ -55,6 +55,36 @@ for (const relative of ["claude/PC/project/session.jsonl", "grok/PC/sessions/rep
   });
 }
 
+test("cloud sessions stay plain, also when an older plan names them", async () => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"provider-cloud-"));
+  try {
+    const archiveRoot=path.join(root,"archive"),localStateRoot=path.join(root,"state");
+    const options={archiveRoot,localStateRoot,databasePath:path.join(root,"copy.sqlite"),vendors:["claude" as const],
+      env:{...process.env,TOKENATLAS_TEMP_DIR:path.join(root,"scratch")}};
+    fs.mkdirSync(archiveRoot);ensureArchiveIdentity(archiveRoot);
+    const cloud=["claude/PC-cloud/project/one.events.jsonl","claude/PC-cloud/project/one.session.jsonl"];
+    for(const file of [...cloud,"claude/PC/project/ordinary.jsonl"]) {
+      const target=path.join(archiveRoot,file);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,content);
+      fs.utimesSync(target,new Date("2020-01-01"),new Date("2020-01-01"));
+    }
+    const job=startArchiveCompression(options);
+    expect(job.total).toBe(1);
+    // A plan saved by an earlier version: the ordinary file's entry renamed to a cloud session.
+    const find=(directory:string):string=>fs.readdirSync(directory,{recursive:true}).map(String)
+      .filter(name=>name.endsWith("plan.json")).map(name=>path.join(directory,name))[0]!;
+    const planFile=find(localStateRoot),plan=JSON.parse(fs.readFileSync(planFile,"utf8"));
+    const stat=fs.statSync(path.join(archiveRoot,cloud[0]!));
+    plan.files=[{relative:cloud[0],stamp:plan.files[0].stamp,bytes:stat.size}];plan.sourceBytes=stat.size;
+    fs.writeFileSync(planFile,JSON.stringify(plan));
+    const turn=await advanceArchiveCompression(options,job.jobId);
+    expect(turn).toMatchObject({status:"complete",errors:[],job:{compressed:0,skipped:1}});
+    for(const file of cloud) {
+      expect(fs.readFileSync(path.join(archiveRoot,file),"utf8")).toBe(content);
+      expect(fs.existsSync(path.join(archiveRoot,file+".zst"))).toBe(false);
+    }
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+});
+
 test("provider opt-in excludes databases, gauges, audits, metadata, evidence and warm JSONL",()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"provider-plan-"));
   try {

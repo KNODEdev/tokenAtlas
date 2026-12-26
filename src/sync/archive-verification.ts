@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { archiveLocalStateDirectory, atomicLocalWrite, type ArchiveLocalStateOptions } from "./archive-local-state";
-import { copyEqualsOriginal } from "./archive-publication";
+import { compressedCopyIntact, copyEqualsOriginal, distrustCompressedCopy } from "./archive-publication";
+import { archiveSourceIdentity, compressedArchiveSource } from "../shared/archive-codec-path";
 import { forgetOriginal, originalUnchanged } from "./archive-originals";
 
 /**
@@ -9,7 +10,9 @@ import { forgetOriginal, originalUnchanged } from "./archive-originals";
  * accepts by their original's recorded size and time alone (archive-originals.ts). In bounded
  * turns each such copy is read side by side with its original. A copy whose bytes differ loses
  * its record, so the next copy pass reads both files and the publication rules decide: the longer
- * copy is kept, a divergence is kept as a conflict. Archive files themselves are never touched. The archive is listed once per cycle into local state and then walked by a cursor;
+ * copy is kept, a divergence is kept as a conflict. A compressed copy is checked against the digest of
+ * its publication instead, and one that differs is decoded and compared by the next copy pass.
+ * Archive files themselves are never touched. The archive is listed once per cycle into local state and then walked by a cursor;
  * a new cycle starts a day after the previous one began.
  */
 export interface ArchiveCopyRoot { source: string; destination: string }
@@ -77,6 +80,17 @@ export function advanceArchiveVerification(options: ArchiveVerificationOptions):
     cycle.cursor++;
     if (!source || !destination) continue;
     try {
+      if (compressedArchiveSource(destination)) {
+        // The provider usually owns the plain name; Codex may own a compressed one.
+        const intact = compressedCopyIntact(options.archiveRoot, archiveSourceIdentity(source), destination, options)
+          ?? compressedCopyIntact(options.archiveRoot, source, destination, options);
+        if (intact === null) continue;
+        turn.checked++;
+        if (intact) continue;
+        turn.differing.push(destination);
+        distrustCompressedCopy(options.archiveRoot, destination, options);
+        continue;
+      }
       if (!originalUnchanged(options.archiveRoot, source, destination)) continue;
       turn.checked++;
       if (copyEqualsOriginal(source, destination)) continue;

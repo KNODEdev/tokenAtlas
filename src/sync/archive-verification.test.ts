@@ -5,6 +5,7 @@ import path from "node:path";
 import { removeTestFixture } from "../test-cleanup";
 import { ensureArchiveIdentity } from "./archive-inventory";
 import { ArchivePublicationConflictError, publishArchiveFile } from "./archive-publication";
+import { advanceArchiveCompression, startArchiveCompression } from "./archive-compression";
 import { readOriginalRecord } from "./archive-originals";
 import { advanceArchiveVerification } from "./archive-verification";
 
@@ -49,4 +50,45 @@ test("background verification reads copies accepted by their record; a differing
   // Without local state the next copy pass reads b and keeps the copy, with the original as conflict evidence.
   fs.rmSync(localStateRoot, { recursive: true, force: true });
   expect(() => publish("b.jsonl")).toThrow(ArchivePublicationConflictError);
+});
+
+test("a compressed copy is checked against its publication; one changed in place is decoded by the next copy pass", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-verification-zst-"));
+  roots.push(root);
+  const archiveRoot = path.join(root, "archive"), localStateRoot = path.join(root, "local-state");
+  const source = path.join(root, "provider", "project"), destination = path.join(archiveRoot, "claude", "machine", "project");
+  fs.mkdirSync(source, { recursive: true });
+  fs.mkdirSync(archiveRoot);
+  ensureArchiveIdentity(archiveRoot);
+  const original = path.join(source, "a.jsonl"), plain = path.join(destination, "a.jsonl"), packed = `${plain}.zst`;
+  const content = JSON.stringify({ message: "history ".repeat(2000) }) + "\n";
+  fs.writeFileSync(original, content);
+  const options = { archiveRoot, localStateRoot, databasePath: path.join(root, "copy.sqlite"), vendors: ["claude" as const],
+    env: { ...process.env, TOKENATLAS_TEMP_DIR: path.join(root, "scratch") } };
+  const publish = () => publishArchiveFile(original, plain, { ...options, jsonl: true });
+  expect(publish()).toBe("copied");
+  at(plain, 1_500_000_000);
+  expect((await advanceArchiveCompression(options, startArchiveCompression(options).jobId)).status).toBe("complete");
+  let clock = 1_800_000_000_000;
+  const verify = () => {
+    clock += 24 * 3600_000;
+    return advanceArchiveVerification({ archiveRoot, localStateRoot, roots: () => [{ source, destination }], now: () => clock });
+  };
+  // Until a copy pass has compared the compressed copy with this original, nothing vouches for the pair.
+  expect(verify()).toMatchObject({ checked: 0, differing: [], total: 1 });
+  expect(publish()).toBe("unchanged");
+  expect(verify()).toMatchObject({ checked: 1, differing: [] });
+  // One byte of the frame changes while the size and time stay the same, as on a failing disk.
+  const stat = fs.statSync(packed, { bigint: true }), bytes = fs.readFileSync(packed);
+  bytes[bytes.length - 1]! ^= 0xff;
+  const handle = fs.openSync(packed, "r+");
+  try { fs.writeSync(handle, bytes, 0, bytes.length, 0); } finally { fs.closeSync(handle); }
+  fs.utimesSync(packed, new Date(Number(stat.atimeMs)), new Date(Number(stat.mtimeMs)));
+  const kept = fs.statSync(packed, { bigint: true }).mtimeNs === stat.mtimeNs;
+  if (kept) {
+    expect(publish()).toBe("unchanged");
+    expect(verify()).toMatchObject({ checked: 1, differing: [packed] });
+  }
+  expect(publish).toThrow("Cannot decode archive source");
+  expect(fs.readFileSync(original, "utf8")).toBe(content);
 });
