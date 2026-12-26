@@ -398,6 +398,16 @@ export function archivePublicationIsCurrent(
   return !!state && state.destinationStamp === fileStamp(destination);
 }
 
+/** The history this computer last published under an archive name (decoded bytes and digest), or null. */
+export function publishedHistory(archiveRoot: string, destination: string, options: ArchiveLocalStateOptions = {}): { bytes: number; digest: string } | null {
+  try {
+    const paths = archivePublicationPaths(archiveRoot, destination, options);
+    const state = readState(paths.state, paths.relative);
+    return state?.format === "jsonl"
+      ? { bytes: state.logicalBytes ?? state.acceptedBytes, digest: state.logicalDigest ?? state.acceptedDigest } : null;
+  } catch { return null; } // The next publication reports a damaged record.
+}
+
 /** A durable checkpoint can prove a no-op without creating cloud writer records or local locks. */
 function publicationUnchanged(source: string, destination: string, options: ArchivePublicationOptions): boolean {
   if (options.representationOnly || options.expectedArchiveSource) return false;

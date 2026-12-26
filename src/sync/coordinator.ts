@@ -10,6 +10,7 @@ import type { VendorAdapters } from "./adapters";
 import type { RemapProgressHandler } from "../projects/remap";
 import { liveProgressWriter, pruneLiveProgress } from "./live-progress";
 import { SyncFileQueue } from "./file-queue";
+import { publishedHistory } from "./archive-publication";
 import type { SyncFileRoot, SyncFileFailure } from "./file-queue";
 import { ProgressRegistry, progressDirectory } from "./progress";
 import { constants } from "bun:sqlite";
@@ -194,6 +195,14 @@ export class SyncCoordinator {
         this.progressRegister.step(RUN_SCOPE,"archive-check","Checking archived copies","files");
         this.fileQueue.requeueMissingArchiveSources(roots,originalForOwnArchiveFile,(done,total)=>this.progressRegister.advance(RUN_SCOPE,done,total));
         this.progressRegister.end(RUN_SCOPE);
+      }
+      if(!this.cloudOnly&&request.collection!=="archive") {
+        try {
+          const restored=this.fileQueue.requeueRolledBackSources(roots,originalForOwnArchiveFile,file=>publishedHistory(ARCHIVE_ROOT,file));
+          if(restored.length)console.log(`[sync] Archive copies replaced by an older version: ${restored.length} original(s) queued again`);
+        } catch(error) {
+          console.warn("[sync] Check for replaced archive copies deferred:",error instanceof Error?error.message:error);
+        }
       }
       if(request.collection==="archive"&&request.bootstrapRecoveryId)
         this.fileQueue.revisitAcceptedForTask(`bootstrap:${request.bootstrapRecoveryId}`,roots,calculationInput);
