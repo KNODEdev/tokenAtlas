@@ -148,7 +148,8 @@ function issueOf(status: number, error: string): ActivityIssueReason {
 }
 
 type WorkerMessage = { report?: AnalysisReport; snapshot?: AnalysisSnapshot; error?: string; pending?: boolean; clientStatus?: 400 };
-interface Job { key: string; work: DataWork; background: boolean; first: boolean; prefill: boolean; heavy: boolean; finish(message: WorkerMessage | null): void }
+interface Job { key: string; work: DataWork; background: boolean; first: boolean; prefill: boolean; heavy: boolean;
+  timeout?: ReturnType<typeof setTimeout>; finish(message: WorkerMessage | null): void }
 /** Requests a prefill step checks at most before it yields the thread. */
 const PREFILL_CHECKS = 200;
 /** Workers computing answers at once: a long one does not hold every other screen. The prefill uses one of them. */
@@ -224,13 +225,13 @@ export function createDataRead(workerFactory = createDataReadWorker,
   const run = (thread: Worker, job: Job) => {
     busy.set(thread, job);
     const finish = (message: WorkerMessage | null, broken: boolean) => {
-      clearTimeout(timeout); thread.onmessage = null; thread.onerror = null;
+      clearTimeout(job.timeout); thread.onmessage = null; thread.onerror = null;
       if (!busy.delete(thread)) return;
       if (broken || stopped) { thread.terminate(); started--; } else idle.push(thread);
       job.finish(message);
       dispatch();
     };
-    const timeout = setTimeout(() => finish(null, true), 600_000);
+    job.timeout = setTimeout(() => finish(null, true), 600_000);
     thread.onmessage = (event: MessageEvent<WorkerMessage>) => finish(event.data, false);
     thread.onerror = () => finish(null, true);
     try { thread.postMessage(job.work); } catch { finish(null, true); }
@@ -625,7 +626,8 @@ export function createDataRead(workerFactory = createDataReadWorker,
     async close() {
       stopped = true;
       queue.splice(0).forEach(job => job.finish(null));
-      for (const [thread, job] of [...busy]) { busy.delete(thread); thread.terminate(); job.finish(null); }
+      // A job's timeout left running would keep the closed process alive for its ten minutes.
+      for (const [thread, job] of [...busy]) { clearTimeout(job.timeout); busy.delete(thread); thread.terminate(); job.finish(null); }
       await idle.close();
       answers.clear(); prepared.clear();
     },

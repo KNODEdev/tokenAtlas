@@ -10,6 +10,7 @@ import { advanceRebuildReadiness, analysisRebuildStatus, queueAnalysisRebuild, R
 import { startAnalysisMaintenance } from "./analysis-maintenance";
 import {buildEraIndex} from "./eras";
 import {type AppContext,advanceAnalysisRebuildSources} from "./api";
+import { stopSyncForShutdown } from "./server-sync";
 import {type SyncRunResult} from "../sync/contracts";
 import { prepareProbeReaderFixture } from "./probe-reader.fixture";
 import { writeRebuildStatusJson } from "../db/rebuild-status";
@@ -87,6 +88,22 @@ for (const failurePhase of ["readings", "runner"] as const) test(`a ${failurePha
     expect(resumeAnalysisRebuild(db).generation).toBe(job.generation);
     await advanceAnalysisRebuildSources(ctx);
     expect(analysisRebuildStatus(db)).toMatchObject({generation:job.generation,state:"queued",phase:"summaries",error:null});
+  }finally{db.close();}
+});
+
+test("a server closing during the source pass leaves the rebuild queued for the next start",async()=>{
+  const db=fixture(),ctx=context(db,":memory:");
+  const job=queueAnalysisRebuild(db,"week",now,true);
+  const started=Promise.withResolvers<void>(),run=Promise.withResolvers<SyncRunResult>();
+  ctx.syncRunner=()=>{started.resolve();return run.promise;};
+  try {
+    const pass=advanceAnalysisRebuildSources(ctx);
+    await started.promise;
+    const stopped=stopSyncForShutdown(ctx)!;
+    run.reject(new Error("stopped"));
+    await stopped;
+    expect(analysisRebuildStatus(db)).toMatchObject({generation:job.generation,state:"queued",phase:"sources",error:null});
+    await pass;
   }finally{db.close();}
 });
 
