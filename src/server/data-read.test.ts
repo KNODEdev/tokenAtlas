@@ -355,10 +355,37 @@ test("two heavy reports run at once; the third waits for one of them and a light
     // The light screen's worker is free again, but two heavy reports still run.
     finish(2);
     expect(started()).toEqual([["/api/planhealth"], ["/api/source-health"], ["/api/health"]]);
+    // The finished heavy report's worker is closed; the light screen's idle one takes the third.
     finish(0);
-    expect(started()).toEqual([["/api/planhealth", "/api/history-coverage"], ["/api/source-health"], ["/api/health"]]);
+    expect(started()).toEqual([["/api/planhealth"], ["/api/source-health"], ["/api/health", "/api/history-coverage"]]);
     for (let worker = 0; worker < workers.length; worker++) finish(worker);
     await read.whenIdle();
+  } finally { await read.close(); close(); }
+});
+
+test("a heavy report's worker is closed once it answered or failed; a light screen's stays warm", async () => {
+  const { ctx, close } = fixture(), workers: FakeWorker[] = [], terminated: number[] = [];
+  const read = createDataRead(() => {
+    const worker = new FakeWorker(), index = workers.length; worker.terminate = () => { terminated.push(index); };
+    workers.push(worker); return worker as unknown as Worker;
+  }, { workers: 1 });
+  const get = (path: string) => read(ctx, new Request(`http://local${path}`));
+  const report = { report: envelope({ totals: { calls: 1 } }) };
+  try {
+    await get("/api/health"); workers[0]!.reply(report);
+    expect(terminated).toEqual([]);
+    // The warm worker takes the heavy report and ends with it; its answer is kept.
+    await get("/api/planhealth"); expect(workers).toHaveLength(1);
+    workers[0]!.reply(report);
+    expect(terminated).toEqual([0]);
+    expect((await get("/api/planhealth")).status).toBe(200); expect(workers).toHaveLength(1);
+    // The slot is free: the only worker allowed is started again, and a failed report closes it too.
+    await get("/api/source-health"); expect(workers).toHaveLength(2);
+    workers[1]!.reply({ error: "no such table" });
+    expect(terminated).toEqual([0, 1]);
+    await get("/api/health?view=other"); expect(workers).toHaveLength(3);
+    workers[2]!.reply(report); await read.whenIdle();
+    expect(terminated).toEqual([0, 1]);
   } finally { await read.close(); close(); }
 });
 
@@ -366,7 +393,7 @@ test("a background refresh held by the heavy limit goes ahead once its answer is
   const { ctx, sqlite, close } = fixture(), workers: FakeWorker[] = [], memory = new ResponseMemoryBudget();
   const read = createDataRead(() => { const worker = new FakeWorker(); workers.push(worker); return worker as unknown as Worker; }, { memory });
   const get = (path: string) => read(ctx, new Request(`http://local${path}`));
-  const report = { report: envelope({ totals: { calls: 1 } }) }, computing = () => workers[0]!.work.at(-1)?.request.url;
+  const report = { report: envelope({ totals: { calls: 1 } }) }, latest = () => workers.at(-1)!, computing = () => latest().work.at(-1)?.request.url;
   try {
     await get("/api/source-health"); workers[0]!.reply(report);
     await get("/api/planhealth"); await get("/api/history-coverage");
@@ -377,9 +404,10 @@ test("a background refresh held by the heavy limit goes ahead once its answer is
     await get("/api/planhealth?view=other");
     const waiting = get("/api/source-health");
     await settle();
-    workers[0]!.reply(report);
+    // Each heavy answer closes its worker, so the next report starts on a new one.
+    workers[1]!.reply(report);
     expect(computing()).toStartWith("/api/source-health");
-    workers[0]!.reply(report);
+    latest().reply(report);
     expect((await waiting).status).toBe(200);
     expect(computing()).toStartWith("/api/planhealth?view=other");
     for (const worker of workers) worker.reply(report);

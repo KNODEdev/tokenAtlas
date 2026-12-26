@@ -4,7 +4,7 @@ interface IdleWorkerClock {
   clearTimeout(timer: ReturnType<typeof setTimeout> | undefined): void;
 }
 
-/** Only idle workers enter here; a running snapshot is never interrupted. */
+/** Only workers that finished their answer enter here; a running snapshot is never interrupted. */
 export class IdleReadWorkers {
   private idle = new Map<Worker, ReturnType<typeof setTimeout>>();
   private closing = new Set<Promise<void>>();
@@ -25,6 +25,8 @@ export class IdleReadWorkers {
     timer.unref?.();
     this.idle.set(worker, timer);
   }
+  /** Closes a worker that just answered instead of keeping it; its slot is free at once. */
+  retire(worker: Worker): void { this.remove(worker); }
   private remove(worker: Worker): void {
     this.clock.clearTimeout(this.idle.get(worker)); this.idle.delete(worker); this.retired();
     const closing = new Promise<void>(resolve => {
