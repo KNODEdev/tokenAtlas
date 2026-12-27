@@ -99,6 +99,40 @@ test("one loopback GET returns only public fields and all prepared counters, wit
   } finally { server.stop(true); }
 });
 
+test("registry and profile IDs use the same trimming and case rules without merging distinct accounts", async () => {
+  const { ctx, get } = fixture();
+  ctx.accounts.subscriptions[1]!.id = "  SECOND ";
+  ctx.codexDiscovery!.accounts[1]!.id = " Second ";
+  const body = await (await get()).json();
+  expect(body.status).toBe("ready");
+  expect(body.accounts).toHaveLength(4);
+  expect(new Set(body.accounts.map((a: { account_ref: string }) => a.account_ref)).size).toBe(4);
+  expect(body.accounts.find((a: { profiles: string[] }) => a.profiles.includes("Codex PAT"))?.provider).toBe("codex");
+});
+
+test("Codex window lengths are independent of slot and stale-only plans are not current", async () => {
+  const { sqlite, get } = fixture();
+  const save = sqlite.query("UPDATE current_probe_subjects SET data=? WHERE provider='codex' AND subject='second'");
+  const at = (age: number) => new Date(Date.now() - age * 60_000).toISOString();
+  const sample = { group: "codex", scope: null, plan: "pro", measured_at: at(1), resets_at: null,
+    used_percent: 5, remaining_percent: 95, used: null, remaining: null, allowance: null,
+    rate_limit_reached: false, machine: "private host", extra: "C:/private/secret" };
+  const weekly = { ...sample, kind: "primary", window_minutes: 10080 };
+  const session = { ...sample, kind: "secondary", window_minutes: 300, used_percent: 100, remaining_percent: 0, rate_limit_reached: true };
+  save.run(JSON.stringify({ limits: [weekly, session] }));
+  const pat = async () => (await (await get()).json()).accounts.find((a: { profiles: string[] }) => a.profiles.includes("Codex PAT"));
+  const account = await pat();
+  expect(account.plan).toBe("codex-pro-20x");
+  expect(account.limits[0]).toMatchObject({ window_minutes: 10080, remaining_percent: 95, freshness: "fresh" });
+  expect(account.limits[1]).toMatchObject({ window_minutes: 300, remaining_percent: 0, rate_limit_reached: true, freshness: "fresh" });
+  expect(JSON.stringify(account)).not.toMatch(/private|secret/);
+  save.run(JSON.stringify({ limits: [{ ...session, measured_at: at(16) }] }));
+  const stale = await pat();
+  expect(stale.account_ref).toBe(account.account_ref);
+  expect(stale.plan).toBeNull();
+  expect(stale.limits[0]).toMatchObject({ plan: "codex-pro-20x", freshness: "stale", remaining_percent: 0 });
+});
+
 test("remembered, remote and ambiguous profiles cannot name a local account", async () => {
   const { ctx, get, sqlite } = fixture();
   const scan = ctx.codexDiscovery!.profiles;

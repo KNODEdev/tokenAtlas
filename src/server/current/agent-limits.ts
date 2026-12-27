@@ -37,8 +37,8 @@ function profileLabels(ctx: CurrentContext) {
     const accounts = discovery.accounts.filter(a => !("vendor" in a) || a.vendor === provider);
     const matches = accounts.filter(a => keys.has(a.key));
     if (matches.length !== 1) continue;
-    const id = matches[0]!.id.toLowerCase();
-    if (accounts.some(a => a.id.toLowerCase() === id && !keys.has(a.key))) continue;
+    const id = matches[0]!.id.trim().toLowerCase();
+    if (accounts.some(a => a.id.trim().toLowerCase() === id && !keys.has(a.key))) continue;
     const key = JSON.stringify([provider, id]);
     labels.set(key, [...(labels.get(key) ?? []), label]);
   }

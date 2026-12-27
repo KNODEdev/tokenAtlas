@@ -88,3 +88,26 @@ storage, cache warm-up, credential scan, network call, history calculation or qu
 
 Run `bun test ./src/server/current/agent-limits.test.ts` for the loopback HTTP check,
 access controls, freshness cases and indexed read timings on synthetic data.
+For a smoke check against the actual projection writer, run
+`bun test ./src/server/current/integration.test.ts -t "agent limits loopback"`.
+It uses an in-memory database, a temporary loopback port and the application router.
+Two identical reads must preserve both window values without writes or refreshes.
+
+## Activation and rollback
+
+1. Before an approved maintenance window, record the installed revision and
+   keep its application files available. Check the reviewed diff against the
+   deployment base. This endpoint needs no migration, UI build, permission change
+   or data copy. Resolve any unrelated version or schema differences separately.
+2. Only after owner approval, include the reviewed change in the normal application
+   release. Use the existing installation and restart its server once through the
+   usual launcher. Never start a second writer on the installation database.
+3. From the same computer check the GET above, the schema version, loopback binding,
+   expected labels and at least one measurement against the dashboard at the same
+   timestamp. A missing or stale observation must remain visibly unavailable as a
+   current figure. Stop on a permission denial. Only then use an authorized Dot
+   tool such as a locally registered, argument-free `get_tokenatlas_limits`.
+4. If the check fails, stop using the tool. During the approved window restore the
+   previous application files and restart through the same launcher. Check the
+   dashboard and confirm that the v1 GET is absent on a pre-v1 build. Keep the
+   database, archive, settings and consent records untouched.
