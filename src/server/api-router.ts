@@ -61,6 +61,7 @@ import { handleAppActivity } from "./app-activity";
 import { handleCreditNotices } from "./credit-notices-api";
 import { MACHINE } from "../config/paths";
 import { handleCurrentRequest } from "./current/http";
+import { handleAgentLimits } from "./current/agent-limits";
 import { analysisHash } from "../db/analysis";
 import { WINDOW_SCREENS, storedScopeOf } from "./window-screens";
 import type { AppContext } from "./app-context-types";
@@ -558,7 +559,8 @@ export function createFetchHandler(ctx: AppContext) {
     if (onboarding?.required && url.pathname.startsWith("/api/") && !setupRoute)
       return Response.json({ error: "Confirm access before starting. / Najpierw potwierdź dostęp.", code: "access_required" }, { status: 403 });
     if (["/api/metric-report", "/api/metric-reports"].includes(url.pathname) && req.method === "GET") return handleMetricReports(ctx, url);
-    const scope = (url.pathname === "/api/claude-login" || url.pathname === "/api/account-state" && req.method === "POST") ? "accountLimits"
+    const agentLimits = url.pathname === "/api/ai/v1/limits";
+    const scope = (agentLimits || url.pathname === "/api/claude-login" || url.pathname === "/api/account-state" && req.method === "POST") ? "accountLimits"
       : url.pathname === "/api/setup/cloud-sessions" && req.method === "POST" ? "cloudHistory"
       : ["/api/sync", "/api/analysis/rebuild", "/api/projects/remap", "/api/repo-history", "/api/setup/archive-move"].includes(url.pathname) && req.method !== "GET" ? "localHistory" : null;
     if (scope && !(url.pathname === "/api/sync" ? contextHistoryAccess(ctx) : contextAccess(ctx, scope)))
@@ -579,16 +581,19 @@ export function createFetchHandler(ctx: AppContext) {
       return await handleClaudeLogin(req, { service: ctx.claudeLogin, machine: MACHINE,
         resolveHome: subject => claudeLoginHome(subject, ctx.vendorDiscovery, MACHINE) });
     }
-    if (url.pathname.startsWith("/api/")) followRateCardsFile();
+    if (agentLimits && awaitingLocations) return Response.json({ code: "access_required" }, { status: 403 });
+    if (!agentLimits && url.pathname.startsWith("/api/")) followRateCardsFile();
     if (ctx.databaseRelocating) return Response.json({ error: "Database relocation in progress. / Trwa przenoszenie bazy." }, { status: 503 });
     const currentPath = url.pathname === "/api/bootstrap" || url.pathname === "/api/revisions"
       || /^\/api\/subscriptions\/[^/]+\/current$/.test(url.pathname);
-    if (currentPath) {
-      const current = handleCurrentRequest({
+    if (currentPath || agentLimits) {
+      const currentContext = {
         sqlite: ctx.sqlite, accounts: ctx.accounts,
         codexDiscovery: ctx.codexDiscovery, vendorDiscovery: ctx.vendorDiscovery,
         attributionBlocked: Boolean(ctx.homeConflict || ctx.eraErrors?.length),
-      }, req);
+      };
+      if (agentLimits) return handleAgentLimits(currentContext, req);
+      const current = handleCurrentRequest(currentContext, req);
       if (current) return current;
     }
     if (

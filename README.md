@@ -143,6 +143,9 @@ Do not expose the local API to a public network. Provider sessions and archives
 can contain conversation text and credentials; review [PRIVACY.md](PRIVACY.md)
 before connecting or sharing data. Back up private data before upgrades.
 
+Local agents can read [provider limits in one GET](docs/agent-limits.md) using
+`/api/ai/v1/limits` with existing account access. No provider request runs on demand.
+
 ## Local verification
 
 From the source directory, with Bun and Rust/MSVC installed:

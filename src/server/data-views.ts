@@ -178,6 +178,7 @@ export const DIRECT_DATA_ROUTES:Readonly<Record<string,string>>={
   "/api/events":"bounded, paginated source detail",
   "/api/conversation-course":"bounded conversation detail from stored ledger facts; no historical report preparation",
   "/api/bootstrap":"current projection snapshot",
+  "/api/ai/v1/limits":"local, redacted current projection and in-memory profile bindings",
   "/api/revisions":"small revision metadata",
   "/api/account-state":"latest provider readings and explicit probe action",
   "/api/limit-shares":"stored rows (published capacity cycle results, window usage) and the owner's local share settings; no report preparation",

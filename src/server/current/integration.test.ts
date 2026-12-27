@@ -75,6 +75,9 @@ test("combined router serves current from its projection with probe rows unavail
   const bootstrap = await f.get("/api/bootstrap");
   expect(bootstrap.status).toBe(200);
   expect((await bootstrap.json()).data.subscriptions[0].limits[0].used_percent).toBe(42);
+  const agent = await f.get("/api/ai/v1/limits");
+  expect(agent.status).toBe(200);
+  expect((await agent.json()).accounts[0].limits[0]).toMatchObject({ used_percent: 42, remaining_percent: 58, freshness: "fresh" });
   f.sqlite.exec("ALTER TABLE probe_windows_hidden RENAME TO probe_windows");
   // Claude history joins its account from the account periods at read time to the prepared register.
   const history = await f.get("/api/era-timelines");

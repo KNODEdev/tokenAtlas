@@ -51,7 +51,9 @@ function activeBindings(ctx: CurrentContext, registry: CurrentIdentity[], now: n
       sources.has(range.source) && range.from <= now && now < range.until),
   }));
 }
-export function currentSnapshot(ctx: CurrentContext, now = new Date().toISOString(), id?: string): CurrentEnvelope<BootstrapData | CurrentSubscription> | null {
+export function currentSnapshot(ctx: CurrentContext, now?: string, id?: undefined, listLimit?: 2 | 32): CurrentEnvelope<BootstrapData>;
+export function currentSnapshot(ctx: CurrentContext, now: string | undefined, id: string | undefined): CurrentEnvelope<BootstrapData | CurrentSubscription> | null;
+export function currentSnapshot(ctx: CurrentContext, now = new Date().toISOString(), id?: string, listLimit: 2 | 32 = 2): CurrentEnvelope<BootstrapData | CurrentSubscription> | null {
   // A read transaction pins the published rows and the revision metadata together.
   // No DDL, probe queries, live polling or rebuilding is permitted in this path.
   return ctx.sqlite.transaction((): CurrentEnvelope<BootstrapData | CurrentSubscription> | null => {
@@ -80,7 +82,7 @@ export function currentSnapshot(ctx: CurrentContext, now = new Date().toISOStrin
       status: error ? "error" : !state?.generated_at ? "initializing" : updating ? "updating" : "ready",
       updating, error_code: error,
       data: selected ? row(selected, 32) : {
-        subscriptions: presented.map((identity) => row(identity, 2)), default_context: "all", configured: registry.length > 0,
+        subscriptions: presented.map((identity) => row(identity, listLimit)), default_context: "all", configured: registry.length > 0,
       },
     };
   }).deferred();
