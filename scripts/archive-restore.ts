@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { requireArchiveRoot } from "../src/config/paths";
 import { resolveDbPath } from "../src/db";
 import { archiveCopyRoots } from "../src/sync/mirror";
-import { listArchivedConversations, restoreConversation, type RestoreFilter } from "../src/sync/archive-restore";
+import { listArchivedConversations, restoreConversations, type RestoreFilter } from "../src/sync/archive-restore";
 import { nameCodexThreads } from "../src/sync/codex-thread-names";
 
 const USAGE = `Usage: bun run archive:restore [list | apply] [filters]
@@ -45,22 +45,22 @@ if (action === "list") {
   console.log(`\n${conversations.length} only in the archive (${megabytes(conversations.reduce((sum, item) => sum + item.storedBytes, 0))} packed), ${
     present} matching still on this computer${subagents ? `, ${subagents} Codex subagent threads not shown (--subagents)` : ""}.`);
 } else {
-  const names = new Map<string, Map<string, string>>();
-  let restored = 0, files = 0, bytes = 0;
-  for (const item of conversations) {
-    try {
-      const result = restoreConversation(item, options);
-      restored++; files += result.files; bytes += result.bytes;
-      if (item.name) names.set(item.home, (names.get(item.home) ?? new Map()).set(item.id, item.name));
-      console.log(`restored  ${describe(item)}`);
-    } catch (error) {
+  let restored = 0, kept = 0, files = 0, bytes = 0;
+  const names = restoreConversations(conversations, options, filter, (item, outcome) => {
+    if (outcome instanceof Error) {
       process.exitCode = 2;
-      console.error(`FAILED    ${describe(item)}\n          ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`FAILED    ${describe(item)}\n          ${outcome.message}`);
+      return;
     }
-  }
+    files += outcome.files; bytes += outcome.bytes;
+    for (const other of outcome.divergent) console.warn(`NOTE      another archived copy of ${item.id} differs and stays in the archive: ${other}`);
+    for (const other of outcome.refused) console.warn(`NOTE      an archived copy of ${item.id} was passed over: ${other.reason}`);
+    if (outcome.target) { restored++; console.log(`restored  ${describe(item)}`); }
+    else { kept++; console.log(`kept      ${describe(item)}  (it exists again)`); }
+  });
   for (const [home, threads] of names) {
     const unnamed = await nameCodexThreads(home, threads);
     if (unnamed.length) console.warn(`${unnamed.length} of ${threads.size} thread names could not be set in ${home}; the threads themselves are restored.`);
   }
-  console.log(`\n${restored} of ${conversations.length} conversations restored (${files} files, ${megabytes(bytes)}).`);
+  console.log(`\n${restored} of ${conversations.length} conversations restored (${files} files, ${megabytes(bytes)})${kept ? `, ${kept} already there` : ""}.`);
 }

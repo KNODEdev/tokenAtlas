@@ -12,6 +12,7 @@ import {
 } from "./archive-publication";
 import { isRecoverableArchiveSource } from "./archive-source-path";
 import { SyncFileQueue, acceptedArchiveFingerprint } from "./file-queue";
+import { parserUnavailable } from "../ingest/parse-pool";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -294,6 +295,125 @@ describe("provider log rewritten in place", () => {
     expect(fs.readFileSync(f.destination, "utf8")).toBe(accepted);
     expect(beside(f.destination, ".conflict-")).toHaveLength(1);
     expect(beside(f.destination, ".superseded-")).toEqual([]);
+  });
+
+  /** Rollouts older than `token_usage_record` hold their calls only as token counts. */
+  type Call = { at: string; input: number };
+  const counters = (input: number) => ({ input_tokens: input, cached_input_tokens: 2, output_tokens: 3, reasoning_output_tokens: 1 });
+  const olderCalls: Call[] = [{ at: "10:01", input: 10 }, { at: "10:02", input: 20 }, { at: "10:03", input: 30 }];
+  const stamp = (at: string) => `2026-08-02T${at}:00.000Z`;
+  function rollout(calls: Call[], options: { rewritten?: boolean; repeat?: boolean; response?: boolean } = {}): string {
+    let ordinal = 0, total = 0;
+    const row = (at: string, value: object) => record({ timestamp: stamp(at), ...(options.rewritten ? { ordinal: ordinal++ } : {}), ...value });
+    // The rewritten history is longer although it holds the same calls.
+    return row("10:00", { type: "session_meta", payload: { id: "older", history_mode: options.rewritten ? "paginated" : "legacy",
+      ...(options.rewritten ? { note: "x".repeat(2000) } : {}) } }) + calls.map(({ at, input }) => {
+      total += input;
+      const count = () => row(at, { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: counters(input),
+        total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
+      if (options.response) return row(at, { type: "token_usage_record", payload: { response_id: `r${input}`, usage: counters(input) } });
+      return options.repeat ? count() + count() : count();
+    }).join("");
+  }
+  /** The plain copy, and the packed one of a provider that packs its own history. */
+  function olderFixture(packed: boolean) {
+    const f = codexFixture(), suffix = packed ? ".zst" : "", source = f.source + suffix, destination = f.destination + suffix;
+    const options = { archiveRoot: f.archiveRoot, localStateRoot: path.join(path.dirname(f.source), "local-state"), jsonl: true };
+    return { destination, write: (text: string) => fs.writeFileSync(source, packed ? Bun.zstdCompressSync(text) : text),
+      publish: () => publishArchiveFile(source, destination, options),
+      archived: () => { const bytes = fs.readFileSync(destination); return packed ? Buffer.from(Bun.zstdDecompressSync(bytes)).toString() : bytes.toString(); } };
+  }
+
+  for (const packed of [false, true]) {
+    test(`a rewrite that loses or restamps a call known only from its token count stays a recorded conflict (${packed ? "packed" : "plain"})`, () => {
+      const lost = [olderCalls[0]!, olderCalls[2]!], restamped = olderCalls.map(call => ({ ...call, at: "10:00" }));
+      const later = [...lost, { at: "10:09", input: 90 }], altered = olderCalls.map(call => call.input === 20 ? { ...call, input: 21 } : call);
+      for (const calls of [lost, restamped, later, altered]) {
+        const f = olderFixture(packed); f.write(rollout(olderCalls)); expect(f.publish()).toBe("copied");
+        f.write(rollout(calls, { rewritten: true })); expect(rollout(calls, { rewritten: true }).length).toBeGreaterThan(rollout(olderCalls).length);
+        const refusals = [1, 2].map(() => { try { return f.publish(); } catch (error) { return (error as ArchivePublicationConflictError).alreadyRecorded; } });
+        // Raised once, then only reported: the copy pass does not fail over it every time.
+        expect(refusals).toEqual([false, true]); expect(f.archived()).toBe(rollout(olderCalls));
+        expect(beside(f.destination, ".superseded-")).toEqual([]); expect(beside(f.destination, ".conflict-")).toHaveLength(1);
+      }
+    });
+
+    test(`a rewrite that keeps those calls is adopted, whatever record now holds them (${packed ? "packed" : "plain"})`, () => {
+      for (const [before, after] of [[{}, {}], [{ repeat: true }, {}], [{}, { repeat: true }], [{}, { response: true }]]) {
+        const f = olderFixture(packed); f.write(rollout(olderCalls, before)); expect(f.publish()).toBe("copied");
+        const more = [...olderCalls, { at: "10:04", input: 40 }], rewritten = rollout(more, { ...after, rewritten: true });
+        f.write(rewritten); expect(f.publish()).toBe("copied"); expect(f.archived()).toBe(rewritten);
+        expect(beside(f.destination, ".conflict-")).toEqual([]); expect(beside(f.destination, ".superseded-")).toHaveLength(1);
+      }
+    });
+  }
+
+  test("every call the parser counts needs its own record in the rewrite, with the same time, model and quality", () => {
+    const usage = { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, total_tokens: 13 };
+    const meta = (note = "") => record({ timestamp: stamp("10:00"), type: "session_meta", payload: { id: "older", note } });
+    const model = (name = "m") => record({ timestamp: stamp("10:00"), type: "turn_context", payload: { model: name } });
+    const response = (at: string, id: string) => record({ timestamp: stamp(at), type: "token_usage_record", payload: { response_id: id, usage } });
+    const count = (at: string | null, total: number, last: object = usage) => record({ ...(at ? { timestamp: stamp(at) } : {}), type: "event_msg",
+      payload: { type: "token_count", info: { last_token_usage: last, total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
+    const settled = (at: string, total: number, limits: object = { plan_type: "plus", primary: { window_minutes: 300, used_percent: 12 } }) => record({ timestamp: stamp(at),
+      type: "event_msg", payload: { type: "token_count", rate_limits: limits, info: { last_token_usage: usage, total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
+    const tier = (name: string) => record({ timestamp: stamp("10:00"), type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { model: "m", service_tier: name } } });
+    // The usage record is written when the response ends, its count after the tools ran.
+    const longer = "x".repeat(4000), first = response("10:00", "r1"), second = count("10:02", 20);
+    // Two calls with equal counters: the first has a usage record and a count, the second only a count.
+    const accepted = meta() + model() + first + count("10:01", 10) + second;
+    const outcome = (before: string, after: string) => {
+      const f = olderFixture(false); f.write(before); expect(f.publish()).toBe("copied"); f.write(after);
+      const results = [1, 2].map(() => { try { return f.publish(); } catch (error) { return error instanceof ArchivePublicationConflictError ? `conflict, recorded ${error.alreadyRecorded}` : String(error); } });
+      expect(f.archived()).toBe(results[0] === "copied" ? after : before); return results;
+    };
+    const refused = ["conflict, recorded false", "conflict, recorded true"], adopted = ["copied", "unchanged"];
+    expect(outcome(accepted, meta(longer) + model() + first)).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:03", 10) + second)).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model("other") + first + count("10:01", 10) + second)).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + count("10:02", 20, { ...usage, total_tokens: 99 }))).toEqual(refused);
+    const written = { ...usage, cache_write_input_tokens: 0 };
+    expect(outcome(meta() + model() + count("10:01", 10, written), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + count("10:01", 10, written))).toEqual(adopted);
+    // The service tier sets the price, the plan and its billing the account that paid.
+    expect(outcome(meta() + model() + tier("priority") + count("10:01", 10), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + tier("default") + count("10:01", 10))).toEqual(adopted);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + tier("priority") + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + settled("10:01", 10), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + settled("10:01", 10))).toEqual(adopted);
+    expect(outcome(meta() + model() + settled("10:01", 10), meta(longer) + model() + settled("10:01", 10, { plan_type: "plus", credits: { has_credits: true } }))).toEqual(refused);
+    const [mine, other] = ["a", "b"].map(account_id => settled("10:01", 10, { plan_type: "plus", account_id, primary: { window_minutes: 300, used_percent: 12 } }));
+    expect(outcome(meta() + model() + mine, meta(longer) + model() + other)).toEqual(refused);
+    expect(outcome(meta() + model() + settled("10:01", 10, { plan_type: "self_serve_business_usage_based" }), meta(longer) + model() + settled("10:01", 10))).toEqual(refused);
+    // The parser rejects this record, so nothing proves that the calls are left.
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + second
+      + record({ timestamp: stamp("10:04"), type: "event_msg", payload: { type: "token_count", info: "bad" } }))).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + second + count("10:03", 30))).toEqual(adopted);
+    // Without the first count the parser takes the second one for it and counts a single call.
+    expect(outcome(accepted, meta(longer) + model() + first + second)).toEqual(refused);
+    // A count left out or added beside a usage record moves its call in time, maybe to another account or price.
+    expect(outcome(meta() + model() + first + count("10:01", 10), meta(longer) + model() + first)).toEqual(refused);
+    expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + response("10:01", "r1") + count("10:01", 10))).toEqual(adopted);
+    // A call that appears between known ones breaks the run by which the ledger finds replayed calls.
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + count("10:01", 15) + second)).toEqual(refused);
+    const fork = (parent?: string) => record({ timestamp: stamp("10:00"), type: "session_meta", payload: { id: "fork", note: parent ? longer : "", ...(parent === "none" ? {} : { forked_from_id: parent ?? "parent" }) } });
+    const replayed = model() + count("10:01", 10) + count("10:02", 20);
+    expect(outcome(fork() + replayed, fork("parent") + replayed + count("10:03", 30))).toEqual(adopted);
+    for (const lost of ["none", "another"]) expect(outcome(fork() + replayed, fork(lost) + replayed)).toEqual(refused);
+    expect(outcome(fork() + replayed, fork("parent") + model() + response("10:01", "r1") + count("10:01", 10) + count("10:02", 20))).toEqual(refused);
+    const untimed = meta() + model() + count(null, 10) + count(null, 20);
+    expect(outcome(untimed, meta(longer) + model() + count(null, 10))).toEqual(refused);
+    expect(outcome(untimed, meta(longer) + model() + count(null, 10) + count(null, 20))).toEqual(adopted);
+  });
+
+  test("a missing parser postpones the decision instead of recording a conflict", () => {
+    const f = olderFixture(false); f.write(rollout(olderCalls)); expect(f.publish()).toBe("copied"); f.write(rollout(olderCalls, { rewritten: true }));
+    const exists = fs.existsSync.bind(fs), missing = spyOn(fs, "existsSync").mockImplementation(file => !/tokenatlas-parse(\.exe)?$/.test(String(file)) && exists(file));
+    let postponed: unknown;
+    try { f.publish(); } catch (error) { postponed = error; } finally { missing.mockRestore(); }
+    expect(parserUnavailable(postponed)).toBe(true);
+    expect(beside(f.destination, ".conflict-")).toEqual([]); expect(f.archived()).toBe(rollout(olderCalls)); expect(f.publish()).toBe("copied");
   });
 
   test("another vendor keeps the strict prefix rule", () => {

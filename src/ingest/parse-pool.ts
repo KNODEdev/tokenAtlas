@@ -45,7 +45,7 @@ export class ParseWorkerError extends Error {}
  */
 export class NativeParserError extends Error {}
 /** The parser itself is unavailable (missing, outdated, gone after restarts, pool closed): no file was at fault. */
-const unavailable = (message: string) => Object.assign(new NativeParserError(message), { unavailable: true as const });
+export const unavailable = (message: string) => Object.assign(new NativeParserError(message), { unavailable: true as const });
 /** Whether a parse failed because the parser was unavailable rather than because of the file. */
 export function parserUnavailable(error: unknown): boolean {
   return error instanceof ParseWorkerError || error instanceof NativeParserError && (error as { unavailable?: boolean }).unavailable === true;
