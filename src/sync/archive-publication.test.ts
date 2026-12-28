@@ -296,6 +296,58 @@ describe("provider log rewritten in place", () => {
     expect(beside(f.destination, ".superseded-")).toEqual([]);
   });
 
+  /** Rollouts older than `token_usage_record` hold their calls only as token counts. */
+  type Call = { at: string; input: number };
+  const counters = (input: number) => ({ input_tokens: input, cached_input_tokens: 2, output_tokens: 3, reasoning_output_tokens: 1 });
+  const olderCalls: Call[] = [{ at: "10:01", input: 10 }, { at: "10:02", input: 20 }, { at: "10:03", input: 30 }];
+  const stamp = (at: string, secondsEarlier = 0) => new Date(Date.parse(`2026-08-02T${at}:00.000Z`) - secondsEarlier * 1000).toISOString();
+  function rollout(calls: Call[], options: { rewritten?: boolean; repeat?: boolean; response?: boolean } = {}): string {
+    let ordinal = 0, total = 0;
+    const row = (at: string, value: object, secondsEarlier = 0) => record({ timestamp: stamp(at, secondsEarlier), ...(options.rewritten ? { ordinal: ordinal++ } : {}), ...value });
+    // The rewritten history is longer although it holds the same calls.
+    return row("10:00", { type: "session_meta", payload: { id: "older", history_mode: options.rewritten ? "paginated" : "legacy",
+      ...(options.rewritten ? { note: "x".repeat(2000) } : {}) } }) + calls.map(({ at, input }) => {
+      total += input;
+      const count = () => row(at, { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: counters(input),
+        total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
+      // The response ends before its tools run and the count is written.
+      if (options.response) return row(at, { type: "token_usage_record", payload: { response_id: `r${input}`, usage: counters(input) } }, 30);
+      return options.repeat ? count() + count() : count();
+    }).join("");
+  }
+  /** The plain copy, and the packed one of a provider that packs its own history. */
+  function olderFixture(packed: boolean) {
+    const f = codexFixture(), suffix = packed ? ".zst" : "", source = f.source + suffix, destination = f.destination + suffix;
+    const options = { archiveRoot: f.archiveRoot, localStateRoot: path.join(path.dirname(f.source), "local-state"), jsonl: true };
+    return { destination, write: (text: string) => fs.writeFileSync(source, packed ? Bun.zstdCompressSync(text) : text),
+      publish: () => publishArchiveFile(source, destination, options),
+      archived: () => { const bytes = fs.readFileSync(destination); return packed ? Buffer.from(Bun.zstdDecompressSync(bytes)).toString() : bytes.toString(); } };
+  }
+
+  for (const packed of [false, true]) {
+    test(`a rewrite that loses or restamps a call known only from its token count stays a recorded conflict (${packed ? "packed" : "plain"})`, () => {
+      const lost = [olderCalls[0]!, olderCalls[2]!], restamped = olderCalls.map(call => ({ ...call, at: "10:00" }));
+      const later = [...lost, { at: "10:09", input: 90 }], altered = olderCalls.map(call => call.input === 20 ? { ...call, input: 21 } : call);
+      for (const calls of [lost, restamped, later, altered]) {
+        const f = olderFixture(packed); f.write(rollout(olderCalls)); expect(f.publish()).toBe("copied");
+        f.write(rollout(calls, { rewritten: true })); expect(rollout(calls, { rewritten: true }).length).toBeGreaterThan(rollout(olderCalls).length);
+        const refusals = [1, 2].map(() => { try { return f.publish(); } catch (error) { return (error as ArchivePublicationConflictError).alreadyRecorded; } });
+        // Raised once, then only reported: the copy pass does not fail over it every time.
+        expect(refusals).toEqual([false, true]); expect(f.archived()).toBe(rollout(olderCalls));
+        expect(beside(f.destination, ".superseded-")).toEqual([]); expect(beside(f.destination, ".conflict-")).toHaveLength(1);
+      }
+    });
+
+    test(`a rewrite that keeps those calls is adopted, whatever record now holds them (${packed ? "packed" : "plain"})`, () => {
+      for (const [before, after] of [[{}, {}], [{ repeat: true }, {}], [{}, { repeat: true }], [{}, { response: true }]]) {
+        const f = olderFixture(packed); f.write(rollout(olderCalls, before)); expect(f.publish()).toBe("copied");
+        const more = [...olderCalls, { at: "10:04", input: 40 }], rewritten = rollout(more, { ...after, rewritten: true });
+        f.write(rewritten); expect(f.publish()).toBe("copied"); expect(f.archived()).toBe(rewritten);
+        expect(beside(f.destination, ".conflict-")).toEqual([]); expect(beside(f.destination, ".superseded-")).toHaveLength(1);
+      }
+    });
+  }
+
   test("another vendor keeps the strict prefix rule", () => {
     const f = fixture();
     fs.writeFileSync(f.source, JSON.stringify({ type: "token_usage_record", payload: { turn_id: "one" } }) + "\n");

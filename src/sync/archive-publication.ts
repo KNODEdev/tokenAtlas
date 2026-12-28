@@ -15,6 +15,7 @@ import { fileStamp, inspectJsonl, fileDigest, validateArchivedJsonl } from "./js
 export { fileDigest } from "./jsonl-inspection";
 import { originalUnchanged, readOriginalRecord, recordOriginal } from "./archive-originals";
 import { prefixMatches, archiveRepresentations, withArchiveDecodeCache, withDecodedArchiveFiles } from "../ingest/archive-codec";
+import { runNativeSync } from "../ingest/native-parse-sync";
 import { archiveCodecSource, archiveSourceIdentity, compressedArchiveSource } from "../shared/archive-codec-path";
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -266,7 +267,8 @@ function compareWithArchived(source: string, destination: string): {
  *
  * Accounted records are the contract: a rewrite may be adopted only when every
  * record this archive already accepted is still there, in order, and the file
- * did not shrink. A source that dropped accounted records - the same paginated
+ * did not shrink. Older rollouts have no usage records; there the calls the
+ * parser counts must all be left. A source that dropped accounted records - the same paginated
  * rewrite does that when it stops materialising history inline - stays a
  * conflict for a person to decide, and the accepted archive stays authoritative.
  */
@@ -289,6 +291,31 @@ function accountedRecords(file: string, bytes: number): string[] | null {
   return records;
 }
 
+/** A call as the import counts it: its time, its five counters and the kind of record it comes from. */
+interface CountedCall { ts: string; counters: string; source: string }
+function countedCalls(file: string, bytes: number): CountedCall[] {
+  // The parser decides what is a call: it skips repeated readings and pairs a count with its usage record.
+  const prepared = runNativeSync("codex", { file, size: bytes });
+  if (prepared.kind !== "ok") throw new Error(`Cannot read the calls of ${file}: ${prepared.message}`);
+  return prepared.parse.events.map(row => ({ ts: String(row[0]), counters: JSON.stringify(row.slice(6, 11)), source: String(row[23]) }));
+}
+
+/** Whether every call known only from its token count is still counted, in order and at its own time. */
+function keepsTokenCounts(acceptedFile: string, acceptedBytes: number, source: string, sourceBytes: number): boolean {
+  const accepted = countedCalls(acceptedFile, acceptedBytes).filter(call => call.source === "token_count");
+  if (!accepted.length) return true;
+  let index = 0, previous = "";
+  for (const call of countedCalls(source, sourceBytes)) {
+    const wanted = accepted[index]!;
+    // A usage record may stand for the count. It is written when the response ends, before the tools and the count.
+    if (call.counters !== wanted.counters || call.ts !== wanted.ts
+      && !(call.source === "token_usage_record" && call.ts < wanted.ts && call.ts > previous)) continue;
+    previous = wanted.ts;
+    if (++index === accepted.length) return true;
+  }
+  return false;
+}
+
 /** Only the vendor whose format actually migrated; every other source keeps the strict rule. */
 function rewriteMayBeAdopted(archiveRoot: string, destination: string, source: string,
   sourceBytes: number, acceptedBytes: number, acceptedFile = destination): boolean {
@@ -300,11 +327,8 @@ function rewriteMayBeAdopted(archiveRoot: string, destination: string, source: s
   // itself is still kept beside the adopted one.
   if (!accepted || !rewritten) return false;
   let index = 0;
-  for (const record of rewritten) {
-    if (record === accepted[index]) index++;
-    if (index === accepted.length) return true;
-  }
-  return index === accepted.length;
+  for (const record of rewritten) if (record === accepted[index]) index++;
+  return index === accepted.length && keepsTokenCounts(acceptedFile, acceptedBytes, source, sourceBytes);
 }
 
 /** The reading being replaced stays in the archive as the original it was. */
