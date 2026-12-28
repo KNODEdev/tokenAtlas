@@ -9,7 +9,7 @@ import { localSample } from "../../shared/limit-shares";
 import { setPrivacyEnabled } from "../lib/privacy";
 import { setLanguage } from "../lib/i18n";
 import { chooseOption, dropdowns, findByAttribute, findByText, flushUntil, installTestDom, invoke } from "../lib/test-dom-harness";
-import { LimitShare, LimitShareProvider, LimitShareSettings } from "./LimitShare";
+import { LimitShare, LimitShareProvider, LimitShareSettings, ShareBar, useShareCourse, useWindowShare } from "./LimitShare";
 import { SubscriptionCards } from "./SubscriptionCards";
 import { CapacityCycleList } from "./CapacityCycleList";
 import { LimitShareChart } from "./LimitShareChart";
@@ -77,6 +77,44 @@ test("the card and cycle list show the same share beside the unchanged meter, an
     read.mockRestore();
     older.mockRestore();
     setPrivacyEnabled(false);
+    restore();
+  }
+});
+
+test("an estimate slightly above the meter shows the whole reading and keeps the raw figure in the tooltip", async () => {
+  const { host, restore } = installTestDom();
+  const root = createRoot(host as unknown as Element);
+  setLanguage("en");
+  const start = "2026-03-01T00:00:00Z", older = "2026-02-22T00:00:00Z", end = "2026-03-08T00:00:00Z";
+  const sample = { id: "one", plan: "tier", start, end, reset: end, through: end, local: 217, used: 19, incomplete: false };
+  const read = spyOn(api, "limitShares").mockResolvedValue({ revision: "a", machine: "PC", machines: ["PC"],
+    rules: [{ provider: "codex", account: "part", reference: "ref" }], meters: [{
+      provider: "codex", account: "part", counter: "weekly", minutes: 10080,
+      references: [{ plan: "tier", full: 1000, points: 100, from: start, through: end, incomplete: false }],
+      recent: [sample, { ...sample, id: "two", start: older, local: 240 }],
+    }] });
+  const course = spyOn(api, "limitShareCourse").mockResolvedValue(null);
+  function Selected() {
+    const view = useWindowShare({ account: "part", provider: "codex", minutes: 10080, start }, 19);
+    useShareCourse(view);
+    return view?.split ? <ShareBar split={view.split} /> : null;
+  }
+  try {
+    await act(async () => root.render(<LimitShareProvider cards={[]}>
+      <LimitShare account="part" provider="codex" minutes={10080} start={start} />
+      <LimitShare account="part" provider="codex" minutes={10080} start={older} />
+      <Selected />
+    </LimitShareProvider>));
+    await flushUntil(() => host.textContent.includes("Mine ≈ 19%"));
+    expect(findByText(host, "SPAN", "Mine ≈ 19%")!.getAttribute("title")).toContain("The reference gives ≈ 21.7%");
+    expect(findByText(host, "SPAN", "Mine —")!.getAttribute("title")).toContain("exceeds the account reading");
+    const track = findByAttribute(host, "class", "limit-share-track")!;
+    expect(track.children.map(child => child.style.width)).toEqual(["19%", "0%", "81%"]);
+    expect(course).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    read.mockRestore();
+    course.mockRestore();
     restore();
   }
 });
