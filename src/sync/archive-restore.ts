@@ -4,7 +4,7 @@ import zlib from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { archiveSourceIdentity, compressedArchiveSource, jsonlArchiveSource } from "../shared/archive-codec-path";
 import { archiveRepresentations, selectArchiveRepresentation, withDecodedArchiveFiles } from "../ingest/archive-codec";
-import { publishedHistory } from "./archive-publication";
+import { requirePublishedHistory } from "./archive-publication";
 import { fileDigest, inspectJsonl } from "./jsonl-inspection";
 import { archivedThreadNames } from "./codex-thread-names";
 
@@ -203,8 +203,9 @@ export function restoreConversation(item: ArchivedConversation, options: Restore
   const restoreTranscript = (archived: string, target: string) => {
     if (fs.existsSync(target) || fs.existsSync(`${target}.zst`)) return;
     withDecodedArchiveFiles([selectArchiveRepresentation(archived, options)], ([decoded], assertStable) => {
-      const reading = inspectJsonl(decoded!, true), known = publishedHistory(options.archiveRoot, archived, options);
-      if (known && (reading.bytes < known.bytes || reading.bytes === known.bytes && reading.publishableDigest !== known.digest))
+      const known = requirePublishedHistory(options.archiveRoot, archived, options), reading = inspectJsonl(decoded!, true, known?.bytes);
+      // The copy may have grown since, but it must still begin with everything this computer accepted.
+      if (known?.bytes && reading.prefixDigest !== known.digest)
         throw new Error(`The archive copy no longer holds the history it was accepted with: ${archived}`);
       assertStable();
       // Claude deletes transcripts by age (30 days unless cleanupPeriodDays says otherwise): they start anew.

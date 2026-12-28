@@ -402,12 +402,17 @@ export function archivePublicationIsCurrent(
 
 /** The history this computer last published under an archive name (decoded bytes and digest), or null. */
 export function publishedHistory(archiveRoot: string, destination: string, options: ArchiveLocalStateOptions = {}): { bytes: number; digest: string } | null {
-  try {
-    const paths = archivePublicationPaths(archiveRoot, destination, options);
-    const state = readState(paths.state, paths.relative);
-    return state?.format === "jsonl"
-      ? { bytes: state.logicalBytes ?? state.acceptedBytes, digest: state.logicalDigest ?? state.acceptedDigest } : null;
-  } catch { return null; } // The next publication reports a damaged record.
+  try { return requirePublishedHistory(archiveRoot, destination, options); }
+  catch { return null; } // The next publication reports a damaged record.
+}
+
+/** The same, for a reader that must not mistake a damaged record for a missing one. */
+export function requirePublishedHistory(archiveRoot: string, destination: string,
+  options: ArchiveLocalStateOptions = {}): { bytes: number; digest: string } | null {
+  const paths = archivePublicationPaths(archiveRoot, destination, options);
+  const state = readState(paths.state, paths.relative);
+  return state?.format === "jsonl"
+    ? { bytes: state.logicalBytes ?? state.acceptedBytes, digest: state.logicalDigest ?? state.acceptedDigest } : null;
 }
 
 /**

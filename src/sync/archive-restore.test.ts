@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { ensureArchiveIdentity } from "./archive-inventory";
 import { listArchivedConversations, restoreConversation, type RestoreFilter } from "./archive-restore";
-import { publishArchiveFile } from "./archive-publication";
+import { archivePublicationPaths, publishArchiveFile } from "./archive-publication";
 import { THREAD_NAMES_FILE } from "./codex-thread-names";
 
 const id = (digit: number) => `${String(digit).repeat(8)}-0000-7000-8000-000000000000`;
@@ -122,9 +122,17 @@ test("a damaged or shortened archive copy is refused and leaves nothing in the p
     fs.writeFileSync(original, text); publishArchiveFile(original, stored, { ...f.options, jsonl: true });
     const [item] = (await f.list()).conversations;
     fs.writeFileSync(stored, claude("C:\\work")); expect(() => restoreConversation(item!, f.options)).toThrow("no longer holds");
+    // A longer copy is refused too when its accepted beginning was altered; one that only grew is restored below.
+    const altered = text.replace("hi hi", "hi no") + line({ later: 1 }); expect(altered.length).toBeGreaterThan(text.length);
+    fs.writeFileSync(stored, altered); expect(() => restoreConversation(item!, f.options)).toThrow("no longer holds");
+    const state = archivePublicationPaths(f.options.archiveRoot, stored, f.options).state, record = fs.readFileSync(state);
+    fs.writeFileSync(stored, text); fs.writeFileSync(state, "{}"); expect(() => restoreConversation(item!, f.options)).toThrow("Invalid local archive publication state");
+    fs.writeFileSync(state, record);
     fs.writeFileSync(stored, text + '{"partial":'); expect(() => restoreConversation(item!, f.options)).toThrow("incomplete");
     fs.rmSync(stored); fs.writeFileSync(`${stored}.zst`, Bun.zstdCompressSync(text).subarray(0, 60)); expect(() => restoreConversation(item!, f.options)).toThrow("Cannot decode");
     expect(fs.existsSync(path.join(f.claudeHome, "projects"))).toBe(false); expect(fs.readdirSync(f.claudeHome)).toEqual([]);
+    const grown = text + line({ later: 1 }); fs.rmSync(`${stored}.zst`); fs.writeFileSync(stored, grown);
+    restoreConversation(item!, f.options); expect(fs.readFileSync(item!.target, "utf8")).toBe(grown);
   } finally { f.close(); }
 });
 

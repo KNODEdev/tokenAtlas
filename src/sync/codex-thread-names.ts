@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { atomicArchiveWrite } from "./archive-publication";
 import { withArchiveWriter } from "./archive-writers";
+import { HOME_DIR, REPO_ROOT } from "../config/paths";
 
 /**
  * Codex keeps the names of its threads outside the conversations, in one index beside them. A name
@@ -43,18 +44,35 @@ export function archivedThreadNames(archivedHome: string): Map<string, string> {
   return new Map(readNames(path.join(archivedHome, THREAD_NAMES_FILE)).map(entry => [entry.id, entry.name]));
 }
 
+/** The installed `codex`, from absolute PATH folders only: Windows would otherwise try the current folder first. */
+export function installedCodex(searchPath = process.env.PATH ?? ""): string | null {
+  const names = process.platform === "win32" ? ["codex.exe", "codex.cmd"] : ["codex"];
+  for (const folder of searchPath.split(path.delimiter).map(entry => entry.replace(/^"|"$/g, "")).filter(path.isAbsolute))
+    for (const name of names) {
+      const file = path.join(folder, name);
+      if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+    }
+  return null;
+}
+
 const REPLY_MS = 20_000;
 /**
  * Names restored threads through Codex's own local server: it ignores lines added to its index by
  * others. Nothing is sent to a model. Returns the threads that kept no name.
  */
 export async function nameCodexThreads(codexHome: string, names: ReadonlyMap<string, string>,
-  command: readonly string[] = ["codex", "app-server"]): Promise<string[]> {
+  options: { command?: readonly string[]; userHome?: string } = {}): Promise<string[]> {
   if (!names.size) return [];
+  // Codex runs what the configuration of its home names, so another account's home is never opened as this one.
+  const relative = path.relative(fs.realpathSync(options.userHome ?? HOME_DIR), fs.realpathSync(codexHome));
+  const installed = options.command ? null : installedCodex();
+  if (!relative || relative.split(path.sep)[0] === ".." || path.isAbsolute(relative) || !options.command && !installed) return [...names.keys()];
   const windows = process.platform === "win32";
-  // `codex` is a .cmd launcher on Windows, which only a shell starts; the command holds no outside text.
-  const child = spawn(command[0]!, command.slice(1), { env: { ...process.env, CODEX_HOME: codexHome }, cwd: codexHome,
-    stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell: windows && command[0] === "codex" });
+  // A .cmd launcher starts only through a shell; the quoted path is the installed file found above.
+  const shell = windows && !!installed && /\.cmd$/i.test(installed);
+  const [file, ...args] = options.command ?? [shell ? `"${installed}"` : installed!, "app-server"];
+  const child = spawn(file!, args, { cwd: REPO_ROOT, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell,
+    env: { ...process.env, CODEX_HOME: codexHome, NoDefaultCurrentDirectoryInExePath: "1" } });
   const waiting = new Map<number, (accepted: boolean) => void>();
   const stop = () => { for (const settle of waiting.values()) settle(false); waiting.clear(); };
   let pending = "", next = 0, ended = false;
