@@ -348,6 +348,47 @@ describe("provider log rewritten in place", () => {
     });
   }
 
+  test("every call the parser counts needs its own record in the rewrite, with the same time, model and quality", () => {
+    const usage = { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, total_tokens: 13 };
+    const meta = (note = "") => record({ timestamp: stamp("10:00"), type: "session_meta", payload: { id: "older", note } });
+    const model = (name = "m") => record({ timestamp: stamp("10:00"), type: "turn_context", payload: { model: name } });
+    const response = (at: string, id: string) => record({ timestamp: stamp(at, 30), type: "token_usage_record", payload: { response_id: id, usage } });
+    const count = (at: string | null, total: number, last: object = usage) => record({ ...(at ? { timestamp: stamp(at) } : {}), type: "event_msg",
+      payload: { type: "token_count", info: { last_token_usage: last, total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
+    const longer = "x".repeat(4000), first = response("10:01", "r1"), second = count("10:02", 20);
+    // Two calls with equal counters: the first has a usage record and a count, the second only a count.
+    const accepted = meta() + model() + first + count("10:01", 10) + second;
+    const outcome = (before: string, after: string) => {
+      const f = olderFixture(false); f.write(before); expect(f.publish()).toBe("copied"); f.write(after);
+      const results = [1, 2].map(() => { try { return f.publish(); } catch (error) { return error instanceof ArchivePublicationConflictError ? `conflict, recorded ${error.alreadyRecorded}` : String(error); } });
+      expect(f.archived()).toBe(results[0] === "copied" ? after : before); return results;
+    };
+    const refused = ["conflict, recorded false", "conflict, recorded true"], adopted = ["copied", "unchanged"];
+    expect(outcome(accepted, meta(longer) + model() + first)).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:03", 10) + second)).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model("other") + first + count("10:01", 10) + second)).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + count("10:02", 20, { ...usage, total_tokens: 99 }))).toEqual(refused);
+    // The parser rejects this record, so nothing proves that the calls are left.
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + second
+      + record({ timestamp: stamp("10:04"), type: "event_msg", payload: { type: "token_count", info: "bad" } }))).toEqual(refused);
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + second + count("10:03", 30))).toEqual(adopted);
+    // Without the first count the parser takes the second one for it and counts a single call.
+    expect(outcome(accepted, meta(longer) + model() + first + second)).toEqual(refused);
+    // A count left out or added beside the usage record of its call changes neither the call nor its counters.
+    expect(outcome(meta() + model() + first + count("10:01", 10), meta(longer) + model() + first)).toEqual(adopted);
+    expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10))).toEqual(adopted);
+    const untimed = meta() + model() + count(null, 10) + count(null, 20);
+    expect(outcome(untimed, meta(longer) + model() + count(null, 10))).toEqual(refused);
+    expect(outcome(untimed, meta(longer) + model() + count(null, 10) + count(null, 20))).toEqual(adopted);
+  });
+
+  test("a missing parser postpones the decision instead of recording a conflict", () => {
+    const f = olderFixture(false); f.write(rollout(olderCalls)); expect(f.publish()).toBe("copied"); f.write(rollout(olderCalls, { rewritten: true }));
+    const exists = fs.existsSync.bind(fs), missing = spyOn(fs, "existsSync").mockImplementation(file => !/tokenatlas-parse(\.exe)?$/.test(String(file)) && exists(file));
+    try { expect(() => f.publish()).toThrow("Native parser is missing"); } finally { missing.mockRestore(); }
+    expect(beside(f.destination, ".conflict-")).toEqual([]); expect(f.archived()).toBe(rollout(olderCalls)); expect(f.publish()).toBe("copied");
+  });
+
   test("another vendor keeps the strict prefix rule", () => {
     const f = fixture();
     fs.writeFileSync(f.source, JSON.stringify({ type: "token_usage_record", payload: { turn_id: "one" } }) + "\n");
