@@ -96,12 +96,13 @@ function writeSettled(options: ArchiveCompressionOptions, files: SettledFiles): 
 /** `<vendor>/<folder>` of an archive-relative path. */
 const folderKey = (relative: string) => relative.split(/[\\/]/).slice(0, 2).join("/").toLowerCase();
 /**
- * Whether this computer writes the file. `PC-user` also begins the folders of a computer named `PC-user2`,
- * so a folder named by a login must be one this computer copies into.
+ * Whether this computer writes the file. The folders it copies into decide: an account may have a folder of any
+ * name, and `PC-user` also begins the folders of a computer named `PC-user2`. Claude's desktop sessions are copied
+ * by another path into a folder with a fixed name.
  */
 function ownership(root: string): (file: string, relative: string) => boolean {
   const copied = new Set(archiveCopyRoots().map(target => folderKey(path.relative(ARCHIVE_ROOT, target.destination))));
-  return (file, relative) => isOwnArchiveDestination(file, root) && (relative.startsWith("claude/") || copied.has(folderKey(relative)));
+  return (file, relative) => copied.has(folderKey(relative)) || relative.startsWith("claude/") && isOwnArchiveDestination(file, root);
 }
 
 /** An inventory of names, sizes and packed headers; ordinary source sync does not start a compression job. */
@@ -235,17 +236,20 @@ export function archiveCompressionPendingFiles(options: ArchiveCompressionOption
   return [...job.retries.map(index => plan.files[index]!.relative), ...plan.files.slice(job.cursor).map(file => file.relative)];
 }
 
-/** Stored size of a packed file that holds exactly the proven history, or null when it holds another one. */
-function provenSize(file: string, proof: Proof, options: ArchiveCompressionOptions): number | null {
+function verifyCompressed(file: string, proof: Proof, options: ArchiveCompressionOptions): number {
   return withDecodedArchiveFiles([file], ([decoded]) => {
     const reading = inspectJsonl(decoded!, true);
-    return reading.bytes === proof.bytes && reading.publishableDigest === proof.sha256 ? fs.statSync(file).size : null;
+    if (reading.bytes !== proof.bytes || reading.publishableDigest !== proof.sha256)
+      throw new Error(`Compressed archive differs from its verified JSONL: ${file}`);
+    return fs.statSync(file).size;
   }, false, options);
 }
-function verifyCompressed(file: string, proof: Proof, options: ArchiveCompressionOptions): number {
-  const size = provenSize(file, proof, options);
-  if (size === null) throw new Error(`Compressed archive differs from its verified JSONL: ${file}`);
-  return size;
+/** Whether a packed file holds the whole proven history and more after it. */
+function grownBeyond(file: string, proof: Proof, options: ArchiveCompressionOptions): boolean {
+  return withDecodedArchiveFiles([file], ([decoded]) => {
+    const reading = inspectJsonl(decoded!, true, proof.bytes);
+    return reading.bytes > proof.bytes && reading.prefixDigest === proof.sha256;
+  }, false, options);
 }
 
 function encodeArchive(source: string, candidate: string): void {
@@ -268,9 +272,10 @@ function repackOne(options: ArchiveCompressionOptions, entry: PlannedFile, check
   };
   const plainSibling = fileStamp(archiveSourceIdentity(file)) !== null;
   if (stamp !== entry.stamp || plainSibling) {
-    // A stop between the replacement and its receipt leaves the verified candidate in place, unless newer history followed it.
+    // A stop between the replacement and its receipt leaves the verified candidate in place, unless newer history
+    // followed it. A file that holds neither lost history: finishing it reports that.
     if (stamp && previous?.proof && !plainSibling && !packedWithShortWindow(file)
-      && provenSize(file, previous.proof, options) !== null) return finish(previous.proof);
+      && !grownBeyond(file, previous.proof, options)) return finish(previous.proof);
     return { status: "skipped", reason: "archive changed since the cold-file inventory" };
   }
   const workspace = createTemporaryWorkspace("archive-compression", options.databasePath ?? resolveDbPath(), options.env);

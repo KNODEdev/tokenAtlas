@@ -84,9 +84,9 @@ for (const [vendor, kind] of Object.entries(vendors) as Array<[keyof typeof vend
     fs.unlinkSync(kind.original); await run([kind.original]); assert.deepEqual(facts(), accepted);
     const restoreOptions = { archiveRoot: ARCHIVE_ROOT, databasePath: dbPath, roots: archiveCopyRoots() };
     const { conversations } = await listArchivedConversations(restoreOptions, { vendor, project: "atlas" });
-    assert.equal(conversations.length, 1); assert.equal(conversations[0]!.target, plain);
+    assert.equal(conversations.length, 1);
     if (vendor === "codex") assert.equal(conversations[0]!.name, "Named thread");
-    assert.equal(restoreConversation(conversations[0]!, restoreOptions).files, 1); assert.equal(fs.readFileSync(plain, "utf8"), text);
+    assert.equal(restoreConversation(conversations[0]!, restoreOptions).target, plain); assert.equal(fs.readFileSync(plain, "utf8"), text);
 
     const stored = fs.readFileSync(kind.archived), restored = await run([plain]);
     assert.equal(restored.dataChanged, false); assert.deepEqual(facts(), accepted, "a restored conversation must not be counted again");

@@ -14,7 +14,8 @@ import { publishArchiveFile } from "./archive-publication";
 import { withDecodedRollouts } from "../ingest/codex-rollout";
 import { readOriginalRecord } from "./archive-originals";
 import { SyncFileQueue } from "./file-queue";
-import { LOGIN, MACHINE } from "../config/paths";
+import * as mirror from "./mirror";
+import { ARCHIVE_ROOT, LOGIN, MACHINE } from "../config/paths";
 
 const text = JSON.stringify({ type: "session_meta", payload: { id: "compression", instructions: "x".repeat(6000) } }) + "\n"
   + '{"type":"token_usage_record","payload":{"response_id":"r1","usage":{"input_tokens":100,"output_tokens":10}}}\n';
@@ -258,8 +259,16 @@ test("this computer's conversations are packed after a day, another computer's a
     const aged = (relative: string, days: number) => { const file = f.write(relative); fs.utimesSync(file, new Date(now - days * day), new Date(now - days * day)); };
     aged(`${OWN}/today.jsonl`, 0.5); aged(`${OWN}/yesterday.jsonl`, 1.5); aged(`${LONGER_NAMED}/yesterday.jsonl`, 1.5);
     aged("codex/OTHER/sessions/yesterday.jsonl", 1.5); aged("codex/OTHER/sessions/last-week.jsonl", 8);
-    expect(planArchiveCompression(f.options, now).files.map(file => file.relative).sort())
-      .toEqual(["codex/OTHER/sessions/last-week.jsonl", "codex/PC/sessions/one.jsonl", `${OWN}/yesterday.jsonl`].sort());
+    // An account whose folder was chosen in the settings: its name does not say whose it is.
+    aged("codex/work-account/sessions/yesterday.jsonl", 1.5); aged(`claude/${MACHINE}-second-account/yesterday.jsonl`, 1.5);
+    const planned = () => planArchiveCompression({ ...f.options, vendors: ["codex", "claude"] }, now).files.map(file => file.relative).sort();
+    const expected = ["codex/OTHER/sessions/last-week.jsonl", "codex/PC/sessions/one.jsonl", `${OWN}/yesterday.jsonl`];
+    expect(planned()).toEqual([...expected].sort());
+    const roots = mirror.archiveCopyRoots(), configured = spyOn(mirror, "archiveCopyRoots").mockReturnValue([...roots,
+      { vendor: "codex", source: path.join(f.root, "work", "sessions"), destination: path.join(ARCHIVE_ROOT, "codex/work-account/sessions") },
+      { vendor: "claude", source: path.join(f.root, "second", "projects"), destination: path.join(ARCHIVE_ROOT, `claude/${MACHINE}-second-account`) }]);
+    try { expect(planned()).toEqual([...expected, "codex/work-account/sessions/yesterday.jsonl", `claude/${MACHINE}-second-account/yesterday.jsonl`].sort()); }
+    finally { configured.mockRestore(); }
   } finally { f.close(); }
 });
 
@@ -314,8 +323,16 @@ test("a repack stopped before its receipt completes, and one overtaken by new hi
     const superseded = write("superseded", first), stale = startArchiveCompression(f.options);
     const again = spyOn(SyncFileQueue.prototype, "enqueue").mockImplementation(() => { throw new Error("synthetic stop"); });
     try { expect((await advanceArchiveCompression(f.options, stale.jobId)).status).toBe("waiting"); } finally { again.mockRestore(); }
-    const newer = path.join(f.root, "newer.jsonl"); fs.writeFileSync(newer, first + '{"late":1}\n');
-    expect(spawnSync(nativeParserBinary(), ["--encode-rollout", newer, `${newer}.zst`]).status).toBe(0); fs.copyFileSync(`${newer}.zst`, superseded);
+    const replaceWith = (history: string) => {
+      const newer = path.join(f.root, "newer.jsonl"); fs.writeFileSync(newer, history); fs.rmSync(`${newer}.zst`, { force: true });
+      expect(spawnSync(nativeParserBinary(), ["--encode-rollout", newer, `${newer}.zst`]).status).toBe(0); fs.copyFileSync(`${newer}.zst`, superseded);
+    };
+    // Lost or altered history is not newer history: it stays reported.
+    for (const history of [first.slice(0, first.lastIndexOf("\n", first.length - 2) + 1), second + '{"late":1}\n']) {
+      replaceWith(history); const turn = await advanceArchiveCompression(f.options, stale.jobId);
+      expect(turn).toMatchObject({ status: "waiting", job: { compressed: 0, skipped: 0 } }); expect(turn.errors[0]!.message).toContain("differs from its verified JSONL");
+    }
+    replaceWith(first + '{"late":1}\n');
     expect(await advanceArchiveCompression(f.options, stale.jobId)).toMatchObject({ status: "complete", job: { compressed: 0, skipped: 1 } });
     expect(f.decode(superseded).toString()).toBe(first + '{"late":1}\n'); fs.utimesSync(superseded, cold, cold);
 
