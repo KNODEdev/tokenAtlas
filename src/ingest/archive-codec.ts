@@ -29,6 +29,22 @@ export function archiveRepresentations(file: string): string[] {
   return [plain, `${plain}.zst`].filter(candidate => fileStamp(candidate) !== null);
 }
 
+/** Mirrors WINDOW_LOG_MAX of the native encoder (rollout_codec.rs). */
+const ARCHIVE_WINDOW_LOG = 27;
+/**
+ * Whether a Zstandard file was written with a window too short to find distant repeats, as Codex and
+ * earlier archive versions wrote them. Only the frame header is read. The archive encoder knows the
+ * content size, so its frames are single-segment or use the full window.
+ */
+export function packedWithShortWindow(file: string): boolean {
+  const header = Buffer.alloc(6), descriptor = fs.openSync(file, "r");
+  try { if (fs.readSync(descriptor, header, 0, header.length, 0) !== header.length) return false; }
+  finally { fs.closeSync(descriptor); }
+  if (header.readUInt32LE(0) !== 0xFD2FB528) return false;
+  const singleSegment = (header[4]! & 0x20) !== 0;
+  return !singleSegment && 10 + (header[5]! >> 3) < ARCHIVE_WINDOW_LOG;
+}
+
 export function prefixMatches(left: string, right: string, bytes: number): boolean {
   const a = fs.openSync(left, "r"), b = fs.openSync(right, "r");
   const x = Buffer.allocUnsafe(1 << 16), y = Buffer.allocUnsafe(x.length);

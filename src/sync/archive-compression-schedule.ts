@@ -7,6 +7,8 @@ import { withArchiveWriter } from "./archive-writers";
 
 export const ARCHIVE_COMPRESSION_SCAN_MS = 24 * 3600_000;
 export const ARCHIVE_COMPRESSION_RETRY_MS = 15 * 60_000;
+/** A cloud folder uploads every repacked file again, so a daily scan takes a bounded share of them. */
+export const ARCHIVE_REPACK_BYTES_PER_SCAN = 2 * 1024 ** 3;
 interface Schedule {
   schema: 1; archiveId: string; nextScanAt: number;
   jobs: Array<{ jobId: string; retryAt: number }>;
@@ -34,7 +36,7 @@ export function runScheduledArchiveCompression(options: ArchiveCompressionOption
     let scanned = false;
     if (now >= state.nextScanAt) {
       const exclude = new Set(state.jobs.flatMap(job => archiveCompressionPendingFiles(options, job.jobId)));
-      const job = startArchiveCompression(options, { now, exclude });
+      const job = startArchiveCompression(options, { now, exclude, repackBytes: ARCHIVE_REPACK_BYTES_PER_SCAN });
       if (job.total) state.jobs.push({ jobId: job.jobId, retryAt: now });
       state.nextScanAt = now + ARCHIVE_COMPRESSION_SCAN_MS; scanned = true;
       // Save ownership before executing a file: restart resumes the same job.

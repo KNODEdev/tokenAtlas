@@ -2,7 +2,10 @@ import { expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { constants, zstdCompressSync } from "node:zlib";
 import { spawnSync } from "node:child_process";
+import { nativeParserBinary } from "../ingest/parse-pool";
 import * as nativeProcess from "node:child_process";
 import { planArchiveCompression, startArchiveCompression, advanceArchiveCompression, archiveCompressionStatus } from "./archive-compression";
 import { ensureArchiveIdentity } from "./archive-inventory";
@@ -11,6 +14,8 @@ import { publishArchiveFile } from "./archive-publication";
 import { withDecodedRollouts } from "../ingest/codex-rollout";
 import { readOriginalRecord } from "./archive-originals";
 import { SyncFileQueue } from "./file-queue";
+import * as mirror from "./mirror";
+import { ARCHIVE_ROOT, LOGIN, MACHINE } from "../config/paths";
 
 const text = JSON.stringify({ type: "session_meta", payload: { id: "compression", instructions: "x".repeat(6000) } }) + "\n"
   + '{"type":"token_usage_record","payload":{"response_id":"r1","usage":{"input_tokens":100,"output_tokens":10}}}\n';
@@ -237,6 +242,140 @@ test("a forged terminal cursor cannot claim completion without its durable file 
   } finally { f.close(); }
 });
 
+/** Two equal halves further apart than the short window of a level 3 frame, as repeated context is in long sessions. */
+function repeatedHistory(seed = "a") {
+  let block = "", hash = seed;
+  while (block.length < 3 * 1024 * 1024) { hash = createHash("sha512").update(hash).digest("base64"); block += hash; }
+  return text + JSON.stringify({ type: "response_item", payload: { image: block } }) + "\n" + JSON.stringify({ type: "compacted", payload: { image: block } }) + "\n";
+}
+const loosely = (history: string) => Bun.zstdCompressSync(history, { level: 3 });
+const OWN = `codex/${MACHINE}-${LOGIN}/sessions`;
+/** A computer whose name begins with this one's folder name. */
+const LONGER_NAMED = `codex/${MACHINE}-${LOGIN}-laptop-user/sessions`;
+
+test("this computer's conversations are packed after a day, another computer's after a week", () => {
+  const f = fixture(), now = Date.now(), day = 24 * 3600_000;
+  try {
+    const aged = (relative: string, days: number) => { const file = f.write(relative); fs.utimesSync(file, new Date(now - days * day), new Date(now - days * day)); };
+    aged(`${OWN}/today.jsonl`, 0.5); aged(`${OWN}/yesterday.jsonl`, 1.5); aged(`${LONGER_NAMED}/yesterday.jsonl`, 1.5);
+    aged("codex/OTHER/sessions/yesterday.jsonl", 1.5); aged("codex/OTHER/sessions/last-week.jsonl", 8);
+    // An account whose folder was chosen in the settings: its name does not say whose it is.
+    aged("codex/work-account/sessions/yesterday.jsonl", 1.5); aged("claude/shared/this/yesterday.jsonl", 1.5); aged("claude/shared/other/yesterday.jsonl", 1.5);
+    aged(`claude/${MACHINE}/yesterday.jsonl`, 1.5); aged(`claude/${MACHINE}-desktop/yesterday.jsonl`, 1.5);
+    const planned = () => planArchiveCompression({ ...f.options, vendors: ["codex", "claude"] }, now).files.map(file => file.relative).sort();
+    const expected = ["codex/OTHER/sessions/last-week.jsonl", "codex/PC/sessions/one.jsonl", `${OWN}/yesterday.jsonl`, `claude/${MACHINE}-desktop/yesterday.jsonl`];
+    expect(planned()).toEqual([...expected, `claude/${MACHINE}/yesterday.jsonl`].sort());
+    const roots = mirror.archiveCopyRoots(), configured = spyOn(mirror, "archiveCopyRoots").mockReturnValue([...roots.filter(target => target.vendor !== "claude"),
+      { vendor: "codex", source: path.join(f.root, "work", "sessions"), destination: path.join(ARCHIVE_ROOT, "codex/work-account/sessions") },
+      { vendor: "claude", source: path.join(f.root, "second", "projects"), destination: path.join(ARCHIVE_ROOT, "claude/shared/this") }]);
+    try { expect(planned()).toEqual([...expected, "codex/work-account/sessions/yesterday.jsonl", "claude/shared/this/yesterday.jsonl"].sort()); }
+    finally { configured.mockRestore(); }
+  } finally { f.close(); }
+});
+
+test("a loosely packed conversation is repacked smaller with the same bytes, and its provider original stays recognised", async () => {
+  const f = fixture();
+  try {
+    fs.rmSync(f.plain);
+    const history = repeatedHistory(), cold = new Date("2020-01-01");
+    const original = path.join(f.root, "provider.jsonl.zst"), own = path.join(f.options.archiveRoot, `${OWN}/long.jsonl.zst`);
+    fs.writeFileSync(original, loosely(history)); fs.utimesSync(original, cold, cold);
+    expect(publishArchiveFile(original, own, { ...f.options, jsonl: true })).toBe("copied"); fs.utimesSync(own, cold, cold);
+    // The copy pass records the copy's new time, as it does after a cloud delivery.
+    publishArchiveFile(original, own, { ...f.options, jsonl: true });
+    const foreign = path.join(f.options.archiveRoot, "codex/OTHER/sessions/long.jsonl.zst");
+    fs.mkdirSync(path.dirname(foreign), { recursive: true }); fs.writeFileSync(foreign, loosely(history)); fs.utimesSync(foreign, cold, cold);
+    f.write(`${OWN}/short.jsonl.zst`, loosely(text) as never);
+    const before = fs.statSync(own).size, untouched = fs.readFileSync(foreign);
+
+    const job = startArchiveCompression(f.options), turn = await advanceArchiveCompression(f.options, job.jobId);
+    expect(turn).toMatchObject({ status: "complete", errors: [], job: { total: 1, compressed: 1, sourceBytes: before } });
+    expect(turn.job.compressedBytes).toBe(fs.statSync(own).size); expect(fs.statSync(own).size).toBeLessThan(before * 0.6);
+    expect(f.decode(own).toString()).toBe(history); expect(fs.readFileSync(foreign)).toEqual(untouched);
+    expect(archiveCompressionStatus(f.options, job.jobId).status).toBe("complete");
+    expect(readOriginalRecord(f.options.archiveRoot, own)).toBeNull();
+
+    const decodes = spyOn(nativeProcess, "spawnSync"), repacked = fs.readFileSync(own);
+    try {
+      expect(publishArchiveFile(original, own, { ...f.options, jsonl: true })).toBe("unchanged");
+      expect(decodes).not.toHaveBeenCalled();
+    } finally { decodes.mockRestore(); }
+    // Without the local checkpoint the loose original still does not replace the smaller copy.
+    fs.rmSync(path.join(archiveLocalStateDirectory(f.options.archiveRoot, f.options), "publications"), { recursive: true });
+    expect(publishArchiveFile(original, own, { ...f.options, jsonl: true })).toBe("unchanged"); expect(fs.readFileSync(own)).toEqual(repacked);
+    fs.utimesSync(own, cold, cold); expect(planArchiveCompression(f.options).files).toEqual([]);
+  } finally { f.close(); }
+});
+
+test("a repack stopped before its receipt completes, and one overtaken by new history leaves it alone", async () => {
+  const f = fixture();
+  try {
+    fs.rmSync(f.plain);
+    const first = repeatedHistory("first"), second = repeatedHistory("second"), cold = new Date("2020-01-01");
+    const write = (name: string, history: string) => f.write(`${OWN}/${name}.jsonl.zst`, loosely(history) as never);
+    const stopped = write("stopped", first), job = startArchiveCompression(f.options);
+    const stop = spyOn(SyncFileQueue.prototype, "enqueue").mockImplementation(() => { throw new Error("synthetic stop"); });
+    try { expect((await advanceArchiveCompression(f.options, job.jobId)).status).toBe("waiting"); } finally { stop.mockRestore(); }
+    const replaced = fs.readFileSync(stopped); expect(f.decode(stopped).toString()).toBe(first);
+    const counters = path.join(archiveLocalStateDirectory(f.options.archiveRoot, f.options), "compression", job.jobId, "state.json"), unfinished = fs.readFileSync(counters);
+    expect(await advanceArchiveCompression(f.options, job.jobId)).toMatchObject({ status: "complete", job: { compressed: 1 } });
+    // A receipt written right before a stop is checked again: the file may be gone since.
+    fs.writeFileSync(counters, unfinished); fs.rmSync(stopped); expect((await advanceArchiveCompression(f.options, job.jobId)).status).toBe("waiting");
+    fs.writeFileSync(stopped, replaced); expect(await advanceArchiveCompression(f.options, job.jobId)).toMatchObject({ status: "complete", job: { compressed: 1 } });
+    expect(fs.readFileSync(stopped)).toEqual(replaced); fs.utimesSync(stopped, cold, cold);
+
+    // Stopped the same way, then grown by a newer copy that is packed just as well: the old proof no longer applies.
+    const superseded = write("superseded", first), stale = startArchiveCompression(f.options);
+    const again = spyOn(SyncFileQueue.prototype, "enqueue").mockImplementation(() => { throw new Error("synthetic stop"); });
+    try { expect((await advanceArchiveCompression(f.options, stale.jobId)).status).toBe("waiting"); } finally { again.mockRestore(); }
+    const replaceWith = (history: string) => {
+      const newer = path.join(f.root, "newer.jsonl"); fs.writeFileSync(newer, history); fs.rmSync(`${newer}.zst`, { force: true });
+      expect(spawnSync(nativeParserBinary(), ["--encode-rollout", newer, `${newer}.zst`]).status).toBe(0); fs.copyFileSync(`${newer}.zst`, superseded);
+    };
+    // Lost or altered history is not newer history: it stays reported, however it is stored.
+    const shortened = first.slice(0, first.lastIndexOf("\n", first.length - 2) + 1), plain = superseded.slice(0, -".zst".length);
+    const reported = async (reason: string) => {
+      const turn = await advanceArchiveCompression(f.options, stale.jobId);
+      expect(turn).toMatchObject({ status: "waiting", job: { compressed: 0, skipped: 0 } }); expect(turn.errors[0]!.message).toContain(reason);
+    };
+    for (const history of [shortened, second + '{"late":1}\n']) {
+      replaceWith(history); await reported("differs from its verified JSONL");
+      fs.writeFileSync(superseded, loosely(history)); await reported("differs from its verified JSONL");
+    }
+    fs.rmSync(superseded); await reported("disappeared"); fs.writeFileSync(plain, shortened); await reported("differs from its verified JSONL"); fs.rmSync(plain);
+    replaceWith(first + '{"late":1}\n');
+    expect(await advanceArchiveCompression(f.options, stale.jobId)).toMatchObject({ status: "complete", job: { compressed: 0, skipped: 1 } });
+    expect(f.decode(superseded).toString()).toBe(first + '{"late":1}\n'); fs.utimesSync(superseded, cold, cold);
+
+    const overtaken = write("overtaken", second), next = startArchiveCompression(f.options), grown = loosely(second + '{"late":1}\n');
+    fs.writeFileSync(overtaken, grown);
+    expect(await advanceArchiveCompression(f.options, next.jobId)).toMatchObject({ status: "complete", job: { total: 1, compressed: 0, skipped: 1 } });
+    expect(Buffer.compare(fs.readFileSync(overtaken), grown)).toBe(0);
+  } finally { f.close(); }
+});
+
+test("a file a longer window cannot shrink is tried once, and a daily share limits how much is repacked", async () => {
+  const f = fixture();
+  try {
+    fs.rmSync(f.plain);
+    // Noise without repeats, packed by a stronger level than the archive's but within a short window.
+    const noise = text + JSON.stringify({ noise: randomBytes(3 * 1024 * 1024).toString("base64") }) + "\n";
+    const dense = f.write(`${OWN}/dense.jsonl.zst`, zstdCompressSync(noise, { params: {
+      [constants.ZSTD_c_compressionLevel]: 19, [constants.ZSTD_c_windowLog]: 21 } }) as never);
+    const before = fs.readFileSync(dense), job = startArchiveCompression(f.options);
+    expect((await advanceArchiveCompression(f.options, job.jobId)).job).toMatchObject({ total: 1, compressed: 0, skipped: 1 });
+    expect(Buffer.compare(fs.readFileSync(dense), before)).toBe(0); expect(planArchiveCompression(f.options).files).toEqual([]);
+    for (const name of ["a", "b", "c"]) f.write(`${OWN}/${name}.jsonl.zst`, loosely(repeatedHistory(name)) as never);
+    const share = fs.statSync(path.join(f.options.archiveRoot, `${OWN}/a.jsonl.zst`)).size, names = (plan: { files: Array<{ relative: string }> }) => plan.files.map(file => path.basename(file.relative)).sort();
+    expect(planArchiveCompression(f.options, Date.now(), 1).files).toHaveLength(1); expect(planArchiveCompression(f.options, Date.now(), share * 1.5).files).toHaveLength(1);
+    expect(planArchiveCompression(f.options, Date.now(), share * 2.5).files).toHaveLength(2);
+    // Files another job still holds take nothing of the share.
+    const held = names(planArchiveCompression(f.options, Date.now(), share * 2.5)), exclude = new Set(held.map(name => `${OWN}/${name}`));
+    expect(startArchiveCompression(f.options, { exclude, repackBytes: share }).total).toBe(1);
+    expect(planArchiveCompression(f.options).files).toHaveLength(3);
+  } finally { f.close(); }
+});
+
 test("the explicit CLI plans without writes, uses selected copy locations and resumes its completed job", () => {
   const f = fixture();
   try {
@@ -248,7 +387,7 @@ test("the explicit CLI plans without writes, uses selected copy locations and re
         console.info(JSON.stringify({ entryPoint: "archive-compress CLI", phase: args[0], elapsedMs: performance.now() - started }));
         expect({ phase: args[0], exit: child.status, signal: child.signal, error: child.error?.message, stderr: child.stderr }).toMatchObject({ exit: 0 }); return child.stdout;
     };
-    expect(JSON.parse(run("plan"))).toMatchObject({ mode: "read-only plan", files: 1, minimumAgeDays: 7 });
+    expect(JSON.parse(run("plan"))).toMatchObject({ mode: "read-only plan", files: 1, minimumAgeDays: 1, otherComputersMinimumAgeDays: 7, repackFiles: 0 });
     expect(fs.existsSync(f.plain)).toBe(true); expect(fs.existsSync(`${f.plain}.zst`)).toBe(false);
     const output = run("start").trim().split(/\r?\n/), started = JSON.parse(output[0]!);
     expect(JSON.parse(output.at(-1)!)).toMatchObject({ status: "complete", job: { compressed: 1 } });

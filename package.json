@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "archive:compress": "bun run scripts/archive-compress.ts",
+    "archive:restore": "bun run scripts/archive-restore.ts",
     "test": "bun test ./src ./scripts --timeout 30000",
     "accounting:codex": "bun run src/server/codex-accounting-cli.ts",
     "audit:window": "bun run scripts/audit-subscription-window.ts",

@@ -9,6 +9,7 @@ import { VENDOR_IDS } from "./contracts";
 import type { SyncFileRoot } from "./file-queue";
 import { mirrorDesktop } from "../../scripts/dev/mirror-desktop";
 import { publishSourceDatabase } from "./source-database-publication";
+import { archiveThreadNames } from "./codex-thread-names";
 import { readStartupAccounts } from "../config/accounts-document";
 import { resolveDbPath } from "../db";
 
@@ -217,12 +218,21 @@ export function syncFileRoots():SyncFileRoot[] {
 
 /**
  * This machine's transcript folders and their archive folders (Codex sessions and archived
- * sessions, Claude projects, Grok sessions): what archive-verification.ts reads side by side.
+ * sessions, Claude projects, Grok sessions): what archive-verification.ts reads side by side and
+ * archive-restore.ts restores into.
  */
-export function archiveCopyRoots(): Array<{ source: string; destination: string }> {
+export function archiveCopyRoots(): Array<{ vendor: "codex" | "claude" | "grok"; source: string; destination: string }> {
   const profiles = userProfiles({ copied: 0, skipped: 0, warnings: [], errors: [] });
-  return (["codex", "claude", "grok"] as const).flatMap(vendor => profileMirrorTargets(vendor, profiles).flatMap(target => vendor !== "codex" ? [target]
-    : [target, { source: path.join(path.dirname(target.source), "archived_sessions"), destination: path.join(path.dirname(target.destination), "archived_sessions") }]));
+  return (["codex", "claude", "grok"] as const).flatMap(vendor => profileMirrorTargets(vendor, profiles).map(target => ({ vendor, ...target })));
+}
+
+/** Thread names are not usage: a name that cannot be kept is a warning, never a failed copy pass. */
+function archiveCodexThreadNames(profiles: Array<{ login: string; home: string }>, result: MirrorResult): void {
+  const homes = new Map(profileMirrorTargets("codex", profiles).map(target => [path.dirname(target.source), path.dirname(target.destination)]));
+  for (const [source, destination] of homes) {
+    try { archiveThreadNames(source, destination, ARCHIVE_ROOT); }
+    catch (error) { result.warnings.push(`${source}: thread names not archived: ${String(error)}`); }
+  }
 }
 
 /** Archive discovery never enumerates provider homes. */
@@ -392,6 +402,7 @@ export async function mirrorVendorSources(
       if(vendor==="codex"&&selected.includes(path.join(HOME_DIR,".codex/delegate-ledger.jsonl")))
         planFile(path.join(HOME_DIR,".codex/delegate-ledger.jsonl"),archive("codex","_ledger","delegate-ledger.jsonl"));
       for(const task of tasks)task();
+      if(vendor==="codex")archiveCodexThreadNames(profiles,result);
       if(vendor==="claude")copyDesktop(selected.filter(file=>inside(desktopRoot,file)));
       return result;
     }
@@ -428,6 +439,7 @@ export async function mirrorVendorSources(
       path.join(HOME_DIR, ".codex", "delegate-ledger.jsonl"),
       archive("codex", "_ledger", "delegate-ledger.jsonl")
     );
+    archiveCodexThreadNames(profiles, result);
   } else if (vendor === "claude") {
     for (const profile of profileMirrorTargets("claude", profiles)) {
       // Memory and editor artefacts live beside transcripts but are not session inputs.
