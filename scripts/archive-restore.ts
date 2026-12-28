@@ -46,7 +46,7 @@ if (action === "list") {
     present} matching still on this computer${subagents ? `, ${subagents} Codex subagent threads not shown (--subagents)` : ""}.`);
 } else {
   let restored = 0, kept = 0, files = 0, bytes = 0;
-  const names = restoreConversations(conversations, options, (item, outcome) => {
+  const names = restoreConversations(conversations, options, filter, (item, outcome) => {
     if (outcome instanceof Error) {
       process.exitCode = 2;
       console.error(`FAILED    ${describe(item)}\n          ${outcome.message}`);

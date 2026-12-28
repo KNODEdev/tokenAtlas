@@ -7,7 +7,7 @@ import { archiveSourceIdentity, compressedArchiveSource, jsonlArchiveSource } fr
 import { archiveRepresentations, prefixMatches, selectArchiveRepresentation, withDecodedArchiveFiles } from "../ingest/archive-codec";
 import { readOriginalRecord } from "./archive-originals";
 import { requirePublishedHistory } from "./archive-publication";
-import { fileDigest, inspectJsonl } from "./jsonl-inspection";
+import { fileDigest, fileStamp, inspectJsonl } from "./jsonl-inspection";
 import { archivedThreadNames } from "./codex-thread-names";
 
 /**
@@ -119,11 +119,15 @@ function localDay(timestamp: string | null): string | null {
     : [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
 }
 
+const onWantedDay = (filter: RestoreFilter, day: string | null) =>
+  (!filter.from || !!day && day >= filter.from) && (!filter.to || !!day && day <= filter.to);
+const ofWantedProject = (filter: RestoreFilter, projects: readonly string[]) =>
+  !filter.project || projects.some(project => project.toLowerCase().includes(filter.project!.toLowerCase()));
+
 export async function listArchivedConversations(options: RestoreOptions, filter: RestoreFilter = {}): Promise<RestoreListing> {
   type Found = Pick<ArchivedConversation, "vendor" | "id" | "startedOn" | "home"> & { copies: Array<ArchivedCopy & { folder: string }> };
   const found = new Map<string, Found>();
   const wantedId = (id: string) => !filter.ids?.length || filter.ids.some(prefix => id.startsWith(prefix.toLowerCase()));
-  const wantedDay = (day: string | null) => (!filter.from || !!day && day >= filter.from) && (!filter.to || !!day && day <= filter.to);
   const local = new Map<string, Set<string>>(), names = new Map<string, Map<string, string>>();
   let present = 0;
   const add = (item: Omit<Found, "copies">, copy: Found["copies"][number]) => {
@@ -141,7 +145,7 @@ export async function listArchivedConversations(options: RestoreOptions, filter:
         [...filesBelow(path.join(home, folder))].flatMap(file => CODEX_FILE.exec(path.basename(file))?.[2]?.toLowerCase() ?? []))));
       for (const file of filesBelow(root.destination)) {
         const match = CODEX_FILE.exec(path.basename(file)), id = match?.[2]!.toLowerCase();
-        if (!match || !id || !wantedId(id) || !wantedDay(match[1]!)) continue;
+        if (!match || !id || !wantedId(id) || !onWantedDay(filter, match[1]!)) continue;
         const archived = archiveSourceIdentity(file);
         add({ vendor: "codex", id, startedOn: match[1]!, home },
           { archived, folder: "", target: path.join(root.source, path.relative(root.destination, archived)) });
@@ -171,8 +175,7 @@ export async function listArchivedConversations(options: RestoreOptions, filter:
       const head = await readHead(stored[0]!).catch(() => ""), project = firstText(head, "cwd") ?? longest.folder;
       const startedOn = item.vendor === "claude" ? localDay(firstText(head, "timestamp")) : item.startedOn;
       const subagent = item.vendor === "codex" && /^[^\n]*"(?:source":\{"subagent"|parent_thread_id":")/.test(head);
-      const wanted = filter.project?.toLowerCase();
-      if (!wantedDay(startedOn) || wanted && ![project, ...copies.map(copy => copy.folder)].some(name => name.toLowerCase().includes(wanted))) continue;
+      if (!onWantedDay(filter, startedOn) || !ofWantedProject(filter, [project, ...copies.map(copy => copy.folder)])) continue;
       if (subagent && !filter.subagents && !filter.ids?.length) { subagents++; continue; }
       conversations.push({ ...known, startedOn, project, subagent, name: names.get(item.home)?.get(item.id) ?? null,
         copies: copies.map(({ archived, target }) => ({ archived, target })), storedBytes: Math.max(...stored.map(file => fs.statSync(file).size)) });
@@ -182,11 +185,15 @@ export async function listArchivedConversations(options: RestoreOptions, filter:
     present, subagents };
 }
 
+/** The first or last part of an unpacked transcript. */
+function part(file: string, end: "head" | "tail"): string {
+  const size = fs.statSync(file).size, bytes = Buffer.alloc(Math.min(size, HEAD_BYTES)), descriptor = fs.openSync(file, "r");
+  try { fs.readSync(descriptor, bytes, 0, bytes.length, end === "head" ? 0 : size - bytes.length); } finally { fs.closeSync(descriptor); }
+  return bytes.toString("utf8");
+}
 /** The time of the last record, so that Codex lists the thread where it was. */
 function lastActivity(file: string): Date | null {
-  const size = fs.statSync(file).size, tail = Buffer.alloc(Math.min(size, HEAD_BYTES)), descriptor = fs.openSync(file, "r");
-  try { fs.readSync(descriptor, tail, 0, tail.length, size - tail.length); } finally { fs.closeSync(descriptor); }
-  const date = new Date([...tail.toString("utf8").matchAll(/"timestamp":"([^"]+)"/g)].at(-1)?.[1] ?? NaN);
+  const date = new Date([...part(file, "tail").matchAll(/"timestamp":"([^"]+)"/g)].at(-1)?.[1] ?? NaN);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
@@ -244,47 +251,65 @@ function inspectCopy(archived: string, decoded: string, options: RestoreOptions)
   return { bytes: reading.bytes, digest: reading.publishableDigest };
 }
 
-/** The usable copies, longest first. A damaged one is reported and does not stand in the way of a good one. */
-function usableCopies(copies: readonly ArchivedCopy[], options: RestoreOptions, refused: RestoreResult["refused"]): ArchivedCopy[] {
-  if (copies.length === 1) return [...copies];
-  const usable: Array<{ copy: ArchivedCopy; bytes: number }> = [];
-  for (const copy of copies) {
+/**
+ * The longest usable copy, and the provider file it returns to. A damaged copy is reported and does not stand in
+ * the way of a good one.
+ */
+function chooseCopy(item: ArchivedConversation, options: RestoreOptions, filter: RestoreFilter,
+  refused: RestoreResult["refused"]): ArchivedCopy & { divergent: string[] } {
+  if (item.copies.length === 1) return { ...item.copies[0]!, divergent: [] };
+  const usable: Array<{ copy: ArchivedCopy; file: string; bytes: number }> = [];
+  for (const copy of item.copies) {
     try {
-      usable.push({ copy, bytes: withDecodedArchiveFiles([selectArchiveRepresentation(copy.archived, options)],
-        ([decoded]) => inspectCopy(copy.archived, decoded!, options).bytes, false, options) });
+      const file = selectArchiveRepresentation(copy.archived, options);
+      usable.push({ copy, file, bytes: withDecodedArchiveFiles([file], ([decoded]) => inspectCopy(copy.archived, decoded!, options).bytes, false, options) });
     } catch (error) { refused.push({ archived: copy.archived, reason: error instanceof Error ? error.message : String(error) }); }
   }
   if (!usable.length) throw new Error(refused.map(copy => copy.reason).join("; "));
-  return usable.sort((a, b) => b.bytes - a.bytes).map(({ copy }) => copy);
+  usable.sort((a, b) => b.bytes - a.bytes);
+  return withDecodedArchiveFiles(usable.map(({ file }) => file), decoded => {
+    const longest = usable[0]!.copy, same = usable.filter(({ bytes }, index) => prefixMatches(decoded[0]!, decoded[index]!, bytes)).map(({ copy }) => copy);
+    const head = part(decoded[0]!, "head"), claude = item.vendor === "claude";
+    // The listing may have matched a copy that is damaged or holds another history.
+    if (!onWantedDay(filter, claude ? localDay(firstText(head, "timestamp")) : item.startedOn)
+      || !ofWantedProject(filter, [firstText(head, "cwd") ?? "", ...claude ? same.map(copy => path.basename(path.dirname(copy.target))) : []]))
+      throw new Error(`The usable copy lies outside the filter; choose the conversation with --id: ${longest.archived}`);
+    return { archived: longest.archived, divergent: usable.filter(({ copy }) => !same.includes(copy)).map(({ copy }) => copy.archived),
+      // Codex moves a thread whole, so it returns to the folder Codex shows. A copy that is not its beginning
+      // keeps that folder: the next copy pass would refuse another history there.
+      target: claude ? longest.target : item.copies.find(copy => same.includes(copy))!.target };
+  }, false, options);
+}
+
+/** Whether the provider has the conversation again, in any folder it uses: a listing is old by the end of a long restore. */
+function presentAgain(item: ArchivedConversation): boolean {
+  const names = [...new Set(item.copies.map(copy => path.basename(copy.target)))], folders = new Set(item.copies.map(copy => path.dirname(copy.target)));
+  if (item.vendor === "codex") {
+    folders.add(path.join(item.home, "archived_sessions"));
+    for (const name of names) folders.add(path.join(item.home, "sessions", ...CODEX_FILE.exec(name)![1]!.split("-")));
+  } else for (const projects of new Set([...folders].map(folder => path.dirname(folder))))
+    for (const project of entries(projects)) folders.add(path.join(projects, project.name));
+  return [...folders].some(folder => names.some(name => fs.existsSync(path.join(folder, name)) || fs.existsSync(path.join(folder, `${name}.zst`))));
 }
 
 /** Restores one listed conversation; its transcript comes last, so an interrupted restore is listed again. */
-export function restoreConversation(item: ArchivedConversation, options: RestoreOptions): RestoreResult {
+export function restoreConversation(item: ArchivedConversation, options: RestoreOptions, filter: RestoreFilter = {}): RestoreResult {
   const result: RestoreResult = { files: 0, bytes: 0, target: null, divergent: [], refused: [] }, now = new Date();
-  const exists = (target: string) => fs.existsSync(target) || fs.existsSync(`${target}.zst`);
-  if (item.copies.some(copy => exists(copy.target))) return result;
-  const restoreTranscript = (copy: ArchivedCopy, others: readonly ArchivedCopy[] = []): string | null => {
-    if (exists(copy.target)) return null;
-    const files = [copy, ...others].map(({ archived }) => selectArchiveRepresentation(archived, options));
-    return withDecodedArchiveFiles(files, ([decoded, ...rest], assertStable) => {
-      const reading = inspectCopy(copy.archived, decoded!, options), sizes = rest.map(file => fs.statSync(file).size);
-      if (sizes.some(size => size > reading.bytes)) throw new Error(`The archive copies changed while they were compared: ${copy.archived}`);
-      const continued = [copy, ...others.filter((_, index) => prefixMatches(decoded!, rest[index]!, sizes[index]!))];
-      assertStable();
-      // Codex moves a thread whole, so it returns to the folder Codex shows. A copy that is not its beginning
-      // keeps that folder: the next copy pass would refuse another history there.
-      const target = item.vendor === "codex" ? item.copies.find(({ archived }) => continued.some(other => other.archived === archived))!.target : copy.target;
+  if (presentAgain(item)) return result;
+  const restoreTranscript = ({ archived, target }: ArchivedCopy, ready = () => !fs.existsSync(target) && !fs.existsSync(`${target}.zst`)): boolean => ready()
+    && withDecodedArchiveFiles([selectArchiveRepresentation(archived, options)], ([decoded], assertStable) => {
+      const reading = inspectCopy(archived, decoded!, options);
       // Claude deletes transcripts by age (30 days unless cleanupPeriodDays says otherwise): they start anew.
       const time = item.vendor === "codex" ? lastActivity(decoded!) ?? now : now;
-      if (!place(decoded!, target, item.home, reading.digest, time)) return null;
-      result.divergent.push(...others.filter(other => !continued.includes(other)).map(({ archived }) => archived));
-      result.files++; result.bytes += reading.bytes; return target;
+      assertStable();
+      if (!ready() || !place(decoded!, target, item.home, reading.digest, time)) return false;
+      result.files++; result.bytes += reading.bytes; return true;
     }, false, options);
-  };
-  const [chosen, ...others] = usableCopies(item.copies, options, result.refused);
+  const stamps = () => item.copies.flatMap(copy => archiveRepresentations(copy.archived)).map(file => `${file} ${fileStamp(file)}`).join("\n");
+  const before = stamps(), { divergent, ...chosen } = chooseCopy(item, options, filter, result.refused);
   if (item.vendor === "claude") {
     // Subagents and saved tool results live in a folder named after the conversation.
-    const from = chosen!.archived.slice(0, -".jsonl".length), to = chosen!.target.slice(0, -".jsonl".length), done = new Set<string>();
+    const from = chosen.archived.slice(0, -".jsonl".length), to = chosen.target.slice(0, -".jsonl".length), done = new Set<string>();
     for (const file of filesBelow(from)) {
       if (ARTEFACT.test(path.basename(file))) continue;
       const archived = archiveSourceIdentity(file), target = path.join(to, path.relative(from, archived));
@@ -294,17 +319,21 @@ export function restoreConversation(item: ArchivedConversation, options: Restore
       else if (!fs.existsSync(target) && place(file, target, item.home, fileDigest(file), now)) { result.files++; result.bytes += fs.statSync(target).size; }
     }
   }
-  result.target = restoreTranscript(chosen!, others);
+  const placed = restoreTranscript(chosen, () => {
+    if (stamps() !== before) throw new Error(`The archive copies changed during the restore; run it again: ${chosen.archived}`);
+    return !presentAgain(item);
+  });
+  if (placed) { result.target = chosen.target; result.divergent = divergent; }
   return result;
 }
 
 /** Restores conversations one by one. Returns, by provider folder, the names of the threads put back now: one the provider has again keeps its own. */
-export function restoreConversations(items: readonly ArchivedConversation[], options: RestoreOptions,
+export function restoreConversations(items: readonly ArchivedConversation[], options: RestoreOptions, filter: RestoreFilter,
   report: (item: ArchivedConversation, outcome: RestoreResult | Error) => void): Map<string, Map<string, string>> {
   const names = new Map<string, Map<string, string>>();
   for (const item of items) {
     let outcome: RestoreResult | Error;
-    try { outcome = restoreConversation(item, options); }
+    try { outcome = restoreConversation(item, options, filter); }
     catch (error) { outcome = error instanceof Error ? error : new Error(String(error)); }
     if (item.name && !(outcome instanceof Error) && outcome.target)
       names.set(item.home, (names.get(item.home) ?? new Map<string, string>()).set(item.id, item.name));

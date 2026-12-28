@@ -131,6 +131,18 @@ test("a damaged second copy is reported and does not stop the good one", async (
   } finally { f.close(); }
 });
 
+test("a filter holds for the copy that is restored, not only for the one that was listed", async () => {
+  const f = fixture();
+  try {
+    // The longer copy belongs to the wanted project but its last record is damaged; the good copy belongs to another one.
+    f.write(`claude/PC/C--wanted/${id(7)}.jsonl`, claude("C:\\wanted") + claude("C:\\wanted") + '{"partial":');
+    f.write(`claude/PC/C--other/${id(7)}.jsonl`, claude("C:\\other")); f.write(`claude/PC/C--other/${id(7)}/subagents/agent-a.jsonl`, claude("C:\\other"));
+    const filter = { project: "wanted" }, [item] = (await f.list(filter)).conversations; expect(item!.project).toBe("C:\\wanted");
+    expect(() => restoreConversation(item!, f.options, filter)).toThrow("outside the filter"); expect(fs.readdirSync(f.claudeHome)).toEqual([]);
+    expect(restoreConversation(item!, f.options, { ids: [id(7)] })).toMatchObject({ files: 2, target: path.join(f.claudeHome, "projects", "C--other", `${id(7)}.jsonl`) });
+  } finally { f.close(); }
+});
+
 test("nothing is restored through a linked project folder", async () => {
   const f = fixture();
   try {
@@ -175,9 +187,10 @@ test("an existing file is never replaced, also one that appears while its restor
     for (const digit of [1, 2]) f.write(`codex/PC-user/sessions/2026/09/08/${f.rollout(digit)}`, codex(digit, "C:\\work"));
     fs.writeFileSync(path.join(f.options.archiveRoot, "codex/PC-user", THREAD_NAMES_FILE), [1, 2].map(digit => line({ id: id(digit), thread_name: `Name ${digit}`, updated_at: "" })).join(""));
     const { conversations } = await f.list({ vendor: "codex" }), again = conversations[0]!.copies[0]!.target, outcomes: unknown[] = [];
-    fs.mkdirSync(path.dirname(again), { recursive: true }); fs.writeFileSync(again, "newer");
-    const names = restoreConversations(conversations, f.options, (item, outcome) => outcomes.push([item.name, outcome instanceof Error ? outcome : !!outcome.target]));
-    expect(outcomes).toEqual([["Name 1", false], ["Name 2", true]]); expect([...names]).toEqual([[f.codexHome, new Map([[id(2), "Name 2"]])]]);
+    // Codex may have it in its other folder by now.
+    const moved = path.join(f.codexHome, "archived_sessions", path.basename(again)); fs.mkdirSync(path.dirname(moved)); fs.writeFileSync(moved, "newer");
+    const names = restoreConversations(conversations, f.options, {}, (item, outcome) => outcomes.push([item.name, outcome instanceof Error ? outcome : !!outcome.target]));
+    expect(outcomes).toEqual([["Name 1", false], ["Name 2", true]]); expect([...names]).toEqual([[f.codexHome, new Map([[id(2), "Name 2"]])]]); expect(fs.existsSync(again)).toBe(false);
   } finally { f.close(); }
 });
 

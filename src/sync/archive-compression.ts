@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createTemporaryWorkspace } from "../config/temporary-storage";
 import { resolveDbPath } from "../db";
 import { nativeParserBinary, yieldToEventLoop } from "../ingest/parse-pool";
-import { packedWithShortWindow, withDecodedArchiveFiles, withArchiveDecodeCache } from "../ingest/archive-codec";
+import { packedWithShortWindow, selectArchiveRepresentation, withDecodedArchiveFiles, withArchiveDecodeCache } from "../ingest/archive-codec";
 import { archiveCodecSource, archiveSourceIdentity, compressedArchiveSource, type ArchiveCodecVendor } from "../shared/archive-codec-path";
 import { assertSafeArchiveRelative, containedArchivePath, isRecoverableArchiveSource } from "./archive-source-path";
 import { archiveLocalStateDirectory, atomicLocalWrite, readArchiveIdentity, withLocalArchiveLock, type ArchiveLocalStateOptions } from "./archive-local-state";
@@ -14,8 +14,8 @@ import { fileStamp, inspectJsonl } from "./jsonl-inspection";
 import { forgetOriginal } from "./archive-originals";
 import { withArchiveWriter } from "./archive-writers";
 import { SyncFileQueue } from "./file-queue";
-import { archiveCopyRoots, isOwnArchiveDestination } from "./mirror";
-import { ARCHIVE_ROOT } from "../config/paths";
+import { archiveCopyRoots } from "./mirror";
+import { ARCHIVE_ROOT, MACHINE } from "../config/paths";
 import { localStateRoot } from "../config/local-identity";
 
 export const ARCHIVE_COMPRESSION_MIN_AGE_MS = 24 * 3600_000;
@@ -93,16 +93,15 @@ function writeSettled(options: ArchiveCompressionOptions, files: SettledFiles): 
   atomicLocalWrite(settledFile(options), JSON.stringify({ schema: 1, files }));
 }
 
-/** `<vendor>/<folder>` of an archive-relative path. */
-const folderKey = (relative: string) => relative.split(/[\\/]/).slice(0, 2).join("/").toLowerCase();
 /**
- * Whether this computer writes the file. The folders it copies into decide: an account may have a folder of any
- * name, and `PC-user` also begins the folders of a computer named `PC-user2`. Claude's desktop sessions are copied
- * by another path into a folder with a fixed name.
+ * Whether this computer writes the file. The folders it copies into decide, not their names: an account may have a
+ * folder of any name, and `PC-user` also begins the folders of a computer named `PC-user2`. Claude's desktop
+ * sessions are copied by another path into a fixed folder.
  */
-function ownership(root: string): (file: string, relative: string) => boolean {
-  const copied = new Set(archiveCopyRoots().map(target => folderKey(path.relative(ARCHIVE_ROOT, target.destination))));
-  return (file, relative) => copied.has(folderKey(relative)) || relative.startsWith("claude/") && isOwnArchiveDestination(file, root);
+function ownership(): (relative: string) => boolean {
+  const folders = [...archiveCopyRoots().map(target => path.relative(ARCHIVE_ROOT, target.destination)), path.join("claude", `${MACHINE}-desktop`)]
+    .map(folder => `${folder.split(path.sep).join("/")}/`.toLowerCase());
+  return relative => folders.some(folder => relative.toLowerCase().startsWith(folder));
 }
 
 /** An inventory of names, sizes and packed headers; ordinary source sync does not start a compression job. */
@@ -114,7 +113,7 @@ function inventory(options: ArchiveCompressionOptions, now: number, repackBytes:
   if (!Number.isFinite(now)) throw new Error("Invalid compression plan time");
   const root = path.resolve(options.archiveRoot), files: PlannedFile[] = [], cutoff = now - ARCHIVE_COMPRESSION_MIN_AGE_MS;
   const foreignCutoff = now - ARCHIVE_COMPRESSION_FOREIGN_AGE_MS, packed: Array<{ relative: string; bytes: number }> = [];
-  const archiveId = readArchiveIdentity(root), isOwn = ownership(root);
+  const archiveId = readArchiveIdentity(root), isOwn = ownership();
   const walk = (directory: string) => {
     let entries: fs.Dirent[];
     try {
@@ -129,7 +128,7 @@ function inventory(options: ArchiveCompressionOptions, now: number, repackBytes:
       if (entry.isDirectory()) { walk(file); continue; }
       const relative = path.relative(root, file).split(path.sep).join("/");
       if (!entry.isFile() || !eligible(relative) || cloudSession(relative) || exclude?.has(relative)) continue;
-      const own = isOwn(file, relative);
+      const own = isOwn(relative);
       if (compressedArchiveSource(relative)) {
         // Two computers repacking one file would leave cloud conflict copies, so each repacks its own.
         const stat = own ? fs.statSync(file) : null;
@@ -244,7 +243,7 @@ function verifyCompressed(file: string, proof: Proof, options: ArchiveCompressio
     return fs.statSync(file).size;
   }, false, options);
 }
-/** Whether a packed file holds the whole proven history and more after it. */
+/** Whether an archive file holds the whole proven history and more after it. */
 function grownBeyond(file: string, proof: Proof, options: ArchiveCompressionOptions): boolean {
   return withDecodedArchiveFiles([file], ([decoded]) => {
     const reading = inspectJsonl(decoded!, true, proof.bytes);
@@ -272,10 +271,13 @@ function repackOne(options: ArchiveCompressionOptions, entry: PlannedFile, check
   };
   const plainSibling = fileStamp(archiveSourceIdentity(file)) !== null;
   if (stamp !== entry.stamp || plainSibling) {
-    // A stop between the replacement and its receipt leaves the verified candidate in place, unless newer history
-    // followed it. A file that holds neither lost history: finishing it reports that.
-    if (stamp && previous?.proof && !plainSibling && !packedWithShortWindow(file)
-      && !grownBeyond(file, previous.proof, options)) return finish(previous.proof);
+    if (previous?.proof) {
+      // Whatever replaced the file must still hold the proven history: lost history stays reported.
+      const kept = selectArchiveRepresentation(file, options), grown = grownBeyond(kept, previous.proof, options);
+      if (!grown) verifyCompressed(kept, previous.proof, options);
+      // A stop between the replacement and its receipt leaves the verified candidate in place.
+      if (!grown && !plainSibling && !packedWithShortWindow(file)) return finish(previous.proof);
+    }
     return { status: "skipped", reason: "archive changed since the cold-file inventory" };
   }
   const workspace = createTemporaryWorkspace("archive-compression", options.databasePath ?? resolveDbPath(), options.env);
