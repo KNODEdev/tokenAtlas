@@ -210,8 +210,8 @@ function assertPlainFolders(home: string, target: string): void {
   }
 }
 
-/** Writes a verified copy that appears under its name complete or not at all. */
-function place(source: string, target: string, home: string, digest: string, time: Date): boolean {
+/** Writes a verified copy that appears under its name complete or not at all. `ready` is asked last, after the copying. */
+function place(source: string, target: string, home: string, digest: string, time: Date, ready = () => true): boolean {
   assertPlainFolders(home, target);
   const { bavail, bsize } = fs.statfsSync(home), bytes = fs.statSync(source).size;
   if (bavail * bsize < bytes + FREE_SPACE_RESERVE) throw new Error(`Not enough free space to restore ${target}`);
@@ -224,6 +224,8 @@ function place(source: string, target: string, home: string, digest: string, tim
     const descriptor = fs.openSync(staged, "r+");
     try { fs.fsyncSync(descriptor); } finally { fs.closeSync(descriptor); }
     if (fileDigest(staged) !== digest) throw new Error(`Restored bytes differ from the archive: ${target}`);
+    assertPlainFolders(home, target);
+    if (!ready()) return false;
     // A hard link, unlike a rename, fails when the provider created the file in the meantime.
     try { fs.linkSync(staged, target); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; throw error; }
@@ -302,7 +304,7 @@ export function restoreConversation(item: ArchivedConversation, options: Restore
       // Claude deletes transcripts by age (30 days unless cleanupPeriodDays says otherwise): they start anew.
       const time = item.vendor === "codex" ? lastActivity(decoded!) ?? now : now;
       assertStable();
-      if (!ready() || !place(decoded!, target, item.home, reading.digest, time)) return false;
+      if (!place(decoded!, target, item.home, reading.digest, time, ready)) return false;
       result.files++; result.bytes += reading.bytes; return true;
     }, false, options);
   const stamps = () => item.copies.flatMap(copy => archiveRepresentations(copy.archived)).map(file => `${file} ${fileStamp(file)}`).join("\n");

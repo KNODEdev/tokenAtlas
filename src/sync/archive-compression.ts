@@ -262,7 +262,6 @@ function repackOne(options: ArchiveCompressionOptions, entry: PlannedFile, check
   const previous = readProgress(checkpoint);
   if (previous?.status === "skipped") return previous;
   const file = checkedFile(options.archiveRoot, entry.relative), stamp = fileStamp(file);
-  if (previous?.status === "compressed") { notify(file); return previous; }
   const finish = (proof: Proof): FileProgress => {
     const compressedBytes = verifyCompressed(file, proof, options);
     withArchiveWriter(options.archiveRoot, () => forgetOriginal(options.archiveRoot, file, options));

@@ -153,6 +153,11 @@ test("nothing is restored through a linked project folder", async () => {
     expect(() => restoreConversation(item!, f.options)).toThrow("behind a linked folder"); expect(fs.readdirSync(outside)).toEqual([]);
     fs.rmSync(project, { recursive: true }); fs.mkdirSync(path.join(project, id(7)), { recursive: true }); fs.symlinkSync(outside, path.join(project, id(7), "subagents"), "junction");
     expect(() => restoreConversation(item!, f.options)).toThrow("behind a linked folder"); expect(fs.readdirSync(outside)).toEqual([]); expect(fs.existsSync(item!.copies[0]!.target)).toBe(false);
+    // Also a folder that becomes a link while the file is copied.
+    fs.rmSync(project, { recursive: true }); const sync = fs.fsyncSync.bind(fs);
+    const swapped = spyOn(fs, "fsyncSync").mockImplementation(descriptor => { sync(descriptor); fs.rmSync(project, { recursive: true, force: true }); fs.symlinkSync(outside, project, "junction"); });
+    try { expect(() => restoreConversation(item!, f.options)).toThrow("behind a linked folder"); } finally { swapped.mockRestore(); }
+    expect(fs.readdirSync(outside)).toEqual([]);
   } finally { f.close(); }
 });
 
@@ -187,10 +192,14 @@ test("an existing file is never replaced, also one that appears while its restor
     for (const digit of [1, 2]) f.write(`codex/PC-user/sessions/2026/09/08/${f.rollout(digit)}`, codex(digit, "C:\\work"));
     fs.writeFileSync(path.join(f.options.archiveRoot, "codex/PC-user", THREAD_NAMES_FILE), [1, 2].map(digit => line({ id: id(digit), thread_name: `Name ${digit}`, updated_at: "" })).join(""));
     const { conversations } = await f.list({ vendor: "codex" }), again = conversations[0]!.copies[0]!.target, outcomes: unknown[] = [];
-    // Codex may have it in its other folder by now.
+    // Codex may have it in its other folder by now, even since the copying began.
     const moved = path.join(f.codexHome, "archived_sessions", path.basename(again)); fs.mkdirSync(path.dirname(moved)); fs.writeFileSync(moved, "newer");
     const names = restoreConversations(conversations, f.options, {}, (item, outcome) => outcomes.push([item.name, outcome instanceof Error ? outcome : !!outcome.target]));
     expect(outcomes).toEqual([["Name 1", false], ["Name 2", true]]); expect([...names]).toEqual([[f.codexHome, new Map([[id(2), "Name 2"]])]]); expect(fs.existsSync(again)).toBe(false);
+    fs.rmSync(moved); const sync = fs.fsyncSync.bind(fs);
+    const during = spyOn(fs, "fsyncSync").mockImplementation(descriptor => { sync(descriptor); fs.writeFileSync(moved, "newer"); });
+    try { expect(restoreConversations(conversations.slice(0, 1), f.options, {}, () => {}).size).toBe(0); } finally { during.mockRestore(); }
+    expect(fs.existsSync(again)).toBe(false); expect(fs.readFileSync(moved, "utf8")).toBe("newer");
   } finally { f.close(); }
 });
 

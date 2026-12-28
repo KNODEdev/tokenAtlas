@@ -317,7 +317,11 @@ test("a repack stopped before its receipt completes, and one overtaken by new hi
     const stop = spyOn(SyncFileQueue.prototype, "enqueue").mockImplementation(() => { throw new Error("synthetic stop"); });
     try { expect((await advanceArchiveCompression(f.options, job.jobId)).status).toBe("waiting"); } finally { stop.mockRestore(); }
     const replaced = fs.readFileSync(stopped); expect(f.decode(stopped).toString()).toBe(first);
+    const counters = path.join(archiveLocalStateDirectory(f.options.archiveRoot, f.options), "compression", job.jobId, "state.json"), unfinished = fs.readFileSync(counters);
     expect(await advanceArchiveCompression(f.options, job.jobId)).toMatchObject({ status: "complete", job: { compressed: 1 } });
+    // A receipt written right before a stop is checked again: the file may be gone since.
+    fs.writeFileSync(counters, unfinished); fs.rmSync(stopped); expect((await advanceArchiveCompression(f.options, job.jobId)).status).toBe("waiting");
+    fs.writeFileSync(stopped, replaced); expect(await advanceArchiveCompression(f.options, job.jobId)).toMatchObject({ status: "complete", job: { compressed: 1 } });
     expect(fs.readFileSync(stopped)).toEqual(replaced); fs.utimesSync(stopped, cold, cold);
 
     // Stopped the same way, then grown by a newer copy that is packed just as well: the old proof no longer applies.
