@@ -48,6 +48,8 @@ export interface LimitShares extends LimitShareSettings {
 }
 
 export const CURRENT_REFERENCE_MIN = 15;
+/** A larger excess over the account reading means a wrong or outdated reference. */
+export const ESTIMATE_TOLERANCE = 1.25;
 
 /** Match the actual plan and known allowance regime, never a multiplier alone. */
 function planKey(w: Window): string | null {
@@ -90,7 +92,8 @@ export function estimateLimitShare(sample: LocalSample, references: readonly Lim
   if (!reference) return { reason: "reference" } as const;
   if (sample.local === null) return { reason: "traffic" } as const;
   const percent = sample.local / reference.full * 100;
-  // Whole-percent counters can round down. Never clamp a contradictory estimate to the account reading.
-  if (!Number.isFinite(percent) || percent > 100 || percent > sample.used + 1) return { reason: "conflict" } as const;
+  // Counters round down and the cost of a percent varies between cycles. The raw estimate is returned either way.
+  if (!Number.isFinite(percent) || percent > Math.max(sample.used + 1, sample.used * ESTIMATE_TOLERANCE))
+    return { reason: "conflict" } as const;
   return { reason: null, percent, reference, incomplete: sample.incomplete || reference.incomplete } as const;
 }
