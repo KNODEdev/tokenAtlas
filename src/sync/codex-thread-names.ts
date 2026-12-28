@@ -64,7 +64,8 @@ export async function nameCodexThreads(codexHome: string, names: ReadonlyMap<str
   options: { command?: readonly string[]; userHome?: string } = {}): Promise<string[]> {
   if (!names.size) return [];
   // Codex runs what the configuration of its home names, so another account's home is never opened as this one.
-  const relative = path.relative(fs.realpathSync(options.userHome ?? HOME_DIR), fs.realpathSync(codexHome));
+  // Codex gets the resolved folder that was checked, so a link changed meanwhile leads nowhere else.
+  const home = fs.realpathSync(codexHome), relative = path.relative(fs.realpathSync(options.userHome ?? HOME_DIR), home);
   const installed = options.command ? null : installedCodex();
   if (!relative || relative.split(path.sep)[0] === ".." || path.isAbsolute(relative) || !options.command && !installed) return [...names.keys()];
   const windows = process.platform === "win32";
@@ -72,7 +73,7 @@ export async function nameCodexThreads(codexHome: string, names: ReadonlyMap<str
   const shell = windows && !!installed && /\.cmd$/i.test(installed);
   const [file, ...args] = options.command ?? [shell ? `"${installed}"` : installed!, "app-server"];
   const child = spawn(file!, args, { cwd: REPO_ROOT, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, shell,
-    env: { ...process.env, CODEX_HOME: codexHome, NoDefaultCurrentDirectoryInExePath: "1" } });
+    env: { ...process.env, CODEX_HOME: home, NoDefaultCurrentDirectoryInExePath: "1" } });
   const waiting = new Map<number, (accepted: boolean) => void>();
   const stop = () => { for (const settle of waiting.values()) settle(false); waiting.clear(); };
   let pending = "", next = 0, ended = false;
