@@ -100,6 +100,8 @@ export interface ArchivePublicationOptions extends ArchiveLocalStateOptions {
   jsonl?: boolean;
   /** Archive compaction may change the codec only, never adopt a content rewrite. */
   representationOnly?: boolean;
+  /** With `representationOnly`: replace a packed copy by a smaller packing of the same history. */
+  repack?: boolean;
   expectedArchiveSource?: { file: string; stamp: string };
 }
 
@@ -698,7 +700,7 @@ function publishEncodedJsonlArchive(source: string, destination: string, options
           && longest.inspection.bytes === observed.publishableBytes && longest.inspection.publishableDigest === observed.publishableDigest
           ? longest.file : destination;
         const targetStamp = accepted.find(item => item.file === publishedDestination)?.stamp ?? null;
-        const sameRepresentation = longest?.file === publishedDestination && !adopted
+        const sameRepresentation = longest?.file === publishedDestination && !adopted && !options.repack
           && longest.inspection.publishableDigest === logicalDigest;
         const expectedDigest = sameRepresentation ? longest!.storageDigest
           : compressedArchiveSource(source) ? fileDigest(source) : observed.publishableDigest;
@@ -713,11 +715,16 @@ function publishEncodedJsonlArchive(source: string, destination: string, options
         const bytes = fs.statSync(publishedDestination).size, digest = fileDigest(publishedDestination);
         if (digest !== expectedDigest || fileStamp(publishedDestination) !== publishedStamp || sameRepresentation && publishedStamp !== targetStamp)
           throw new Error(`Archive destination changed during publication: ${destination}`);
+        // Repacking keeps the history: a checkpoint that vouched for the replaced copy still vouches for its provider original.
+        const vouched = options.repack && state && state.destinationStamp === targetStamp
+          && state.representation === `${paths.relative}.zst` ? state : null;
         // Checkpoint before retiring the other name: a crash leaves two compatible representations.
         const next: PublicationState = { schema: 1, archiveId: readArchiveIdentity(options.archiveRoot), relative: paths.relative,
-          source: path.resolve(options.provenance ?? source), format: "jsonl", sourceStamp, destinationStamp: publishedStamp!,
-          acceptedDigest: digest, acceptedBytes: bytes, observedSourceBytes: fs.statSync(source).size,
-          publishableSourceBytes: compressedArchiveSource(source) ? fs.statSync(source).size : observed.publishableBytes,
+          source: vouched?.source ?? path.resolve(options.provenance ?? source), format: "jsonl",
+          sourceStamp: vouched?.sourceStamp ?? sourceStamp, destinationStamp: publishedStamp!,
+          acceptedDigest: digest, acceptedBytes: bytes, observedSourceBytes: vouched?.observedSourceBytes ?? fs.statSync(source).size,
+          publishableSourceBytes: vouched?.publishableSourceBytes
+            ?? (compressedArchiveSource(source) ? fs.statSync(source).size : observed.publishableBytes),
           logicalBytes, logicalDigest,
           representation: paths.relative + (compressedArchiveSource(publishedDestination) ? ".zst" : ""), updatedAt: new Date().toISOString() };
         atomicLocalWrite(paths.state, JSON.stringify(next));

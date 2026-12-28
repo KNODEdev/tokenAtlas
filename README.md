@@ -113,6 +113,25 @@ not certify their installation or runtime. Mobile is not a supported target.
 Use a current Bun compatible with the committed lockfile. This preparation was
 checked with the versions recorded in [VERIFICATION.md](VERIFICATION.md).
 
+## Archive size and restoring conversations
+
+`TOKENATLAS_ARCHIVE_COMPRESSION=1` in `.env` packs conversations that have not changed
+for a day (`.jsonl.zst`). Reading, growth and full or partial recalculation work directly
+on packed files. `bun run archive:compress` shows what would be packed now.
+
+The archive also keeps conversations that Codex or Claude has since deleted. To bring some
+back, with either app open or closed:
+
+```powershell
+bun run archive:restore list --project myproject --from 2026-09-01
+bun run archive:restore apply --id 1a2b3c4d
+```
+
+`list` changes nothing. `apply` returns each conversation to the folder it came from,
+never replaces an existing file, and its usage is not counted again. Codex threads get
+their names back when the `codex` command is available. Conversations of another computer
+are restored on that computer.
+
 ## Setting up on a new machine
 
 1. On [GitHub](https://github.com/KNODEdev/tokenAtlas), choose **Code → Download ZIP**
