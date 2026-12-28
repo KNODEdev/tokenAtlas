@@ -59,7 +59,9 @@ Each counter uses a matching plan and allowance regime. The reference is the
 current cycle once it exceeds 15%, otherwise the last completed 0–100% cycle.
 The same reference applies to the cycle list in **Limits → Capacity**. Missing
 prices, incomplete records and differences in model usage can affect estimates.
-**Mine —** indicates an unavailable estimate.
+When the estimate is up to 25% above the account reading, the whole reading is shown
+as yours and the tooltip gives the raw estimate. A larger difference suggests a wrong
+or outdated reference. **Mine —** indicates an unavailable estimate.
 
 ## Existing integrations
 

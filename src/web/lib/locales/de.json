@@ -4987,6 +4987,7 @@
   "Choose a reference account in Settings → Accounts.": "Wähle unter Einstellungen → Konten ein Referenzkonto aus.",
   "No matching published window.": "Kein passendes Zeitfenster verfügbar.",
   "No priced traffic on this computer.": "Keine bewertete Nutzung auf diesem Computer.",
+  "The reference gives {0}, above the account reading. The whole reading is shown.": "Laut Referenz sind es {0}, mehr als der Kontostand. Angezeigt wird der gesamte Kontostand.",
   "The estimate exceeds the account reading. Check the reference.": "Die Schätzung liegt über dem Kontostand. Prüfe das Referenzkonto.",
   "No comparable reference for this plan and counter.": "Keine vergleichbare Messung für diesen Tarif und Zähler.",
   "Estimated share of the full limit used on this computer.": "Geschätzter Anteil am gesamten Limit, der auf diesem Computer verbraucht wurde.",

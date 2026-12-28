@@ -4987,6 +4987,7 @@
   "Choose a reference account in Settings → Accounts.": "Choisissez un compte de référence dans Paramètres → Comptes.",
   "No matching published window.": "Aucune période correspondante disponible.",
   "No priced traffic on this computer.": "Aucune utilisation chiffrée sur cet ordinateur.",
+  "The reference gives {0}, above the account reading. The whole reading is shown.": "La référence donne {0}, au-dessus du relevé du compte. Le relevé entier est affiché.",
   "The estimate exceeds the account reading. Check the reference.": "L’estimation dépasse le relevé du compte. Vérifiez la référence.",
   "No comparable reference for this plan and counter.": "Aucune mesure comparable pour cette formule et ce compteur.",
   "Estimated share of the full limit used on this computer.": "Part estimée du plafond total utilisée sur cet ordinateur.",

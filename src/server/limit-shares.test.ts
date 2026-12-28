@@ -72,6 +72,19 @@ test("the numerator is the normalized value of this computer across profiles, no
   expect(estimateLimitShare({ ...local, used: 5 }, [limitReference(first, now)!]).reason).toBe("conflict");
 });
 
+test("an estimate up to a quarter above the reading stays raw, a larger one is a conflict", () => {
+  const reference = [limitReference(first, now)!];
+  const at = (used: number, amount: number) => estimateLimitShare({ ...localSample(target, machine), used, local: amount }, reference);
+  expect(at(19, 217)).toMatchObject({ reason: null, percent: 21.7 });
+  expect(at(20, 250)).toMatchObject({ reason: null, percent: 25 });
+  expect(at(20, 251).reason).toBe("conflict");
+  // One point still covers whole-percent rounding at the start of a window.
+  expect(at(1, 20)).toMatchObject({ reason: null, percent: 2 });
+  expect(at(1, 21).reason).toBe("conflict");
+  expect(at(100, 1100)).toMatchObject({ reason: null });
+  expect(at(18, 432).reason).toBe("conflict");
+});
+
 test("the selected course starts at the first matched reading and ends with the same local amount as the bar", () => {
   const { ctx, put } = fixture();
   const q = new URLSearchParams({ provider: rule.provider, account: rule.account, counter, course: target.id });
