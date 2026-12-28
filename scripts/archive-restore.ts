@@ -46,11 +46,14 @@ if (action === "list") {
     present} matching still on this computer${subagents ? `, ${subagents} Codex subagent threads not shown (--subagents)` : ""}.`);
 } else {
   const names = new Map<string, Map<string, string>>();
-  let restored = 0, files = 0, bytes = 0;
+  let restored = 0, kept = 0, files = 0, bytes = 0;
   for (const item of conversations) {
     try {
       const result = restoreConversation(item, options);
-      restored++; files += result.files; bytes += result.bytes;
+      files += result.files; bytes += result.bytes;
+      for (const other of result.divergent) console.warn(`NOTE      another archived copy of ${item.id} differs and stays in the archive: ${other}`);
+      if (!result.restored) { kept++; console.log(`kept      ${describe(item)}  (it exists again)`); continue; }
+      restored++;
       if (item.name) names.set(item.home, (names.get(item.home) ?? new Map()).set(item.id, item.name));
       console.log(`restored  ${describe(item)}`);
     } catch (error) {
@@ -62,5 +65,5 @@ if (action === "list") {
     const unnamed = await nameCodexThreads(home, threads);
     if (unnamed.length) console.warn(`${unnamed.length} of ${threads.size} thread names could not be set in ${home}; the threads themselves are restored.`);
   }
-  console.log(`\n${restored} of ${conversations.length} conversations restored (${files} files, ${megabytes(bytes)}).`);
+  console.log(`\n${restored} of ${conversations.length} conversations restored (${files} files, ${megabytes(bytes)})${kept ? `, ${kept} already there` : ""}.`);
 }

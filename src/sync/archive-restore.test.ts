@@ -65,6 +65,12 @@ test("a Claude conversation kept under two project folders is listed once, and n
     f.write(`claude/PC/C--work/${id(7)}.jsonl`, claude("C:\\work"), false);
     f.write(`claude/PC/C--work-tree/${id(7)}.jsonl`, claude("C:\\work") + claude("C:\\work\\tree"), false);
     expect((await f.list()).conversations.map(item => path.basename(path.dirname(item.target)))).toEqual(["C--work-tree"]);
+    // The longer history wins also when it is packed smaller than the shorter plain copy, whichever folder the filter names.
+    fs.rmSync(path.join(f.options.archiveRoot, `claude/PC/C--work-tree/${id(7)}.jsonl`)); f.write(`claude/PC/C--work-tree/${id(7)}.jsonl`, claude("C:\\work") + claude("C:\\work\\tree"));
+    for (const project of [undefined, "c--work-tree", "C:\\work"]) {
+      const [item, ...rest] = (await f.list({ project })).conversations; expect(rest).toEqual([]);
+      expect(path.basename(path.dirname(item!.target))).toBe("C--work-tree"); expect(item!.others).toHaveLength(1);
+    }
     const other = path.join(f.claudeHome, "projects", "C--elsewhere"); fs.mkdirSync(other, { recursive: true });
     fs.writeFileSync(path.join(other, `${id(7)}.jsonl`), claude("C:\\work"));
     expect((await f.list()).conversations).toEqual([]);
@@ -77,11 +83,37 @@ test("a Codex thread returns unpacked to its original path with its own last act
     const text = codex(1, "C:\\work"), relative = `sessions/2026/09/08/${f.rollout(1)}`, stored = f.write(`codex/PC-user/${relative}`, text);
     f.write(`codex/PC-user/archived_sessions/${f.rollout(1)}`, text);
     const [item, ...others] = (await f.list()).conversations, before = fs.readFileSync(stored); expect(others).toEqual([]);
-    expect(restoreConversation(item!, f.options)).toEqual({ files: 1, bytes: Buffer.byteLength(text) });
+    expect(restoreConversation(item!, f.options)).toEqual({ files: 1, bytes: Buffer.byteLength(text), restored: true, divergent: [] });
     const target = path.join(f.codexHome, relative);
     expect(fs.readFileSync(target, "utf8")).toBe(text); expect(fs.statSync(target).mtime.toISOString()).toBe("2026-09-08T11:30:00.000Z");
     expect(fs.readFileSync(stored)).toEqual(before); expect(fs.readdirSync(f.codexHome)).toEqual(["sessions"]);
     expect(await f.list()).toMatchObject({ conversations: [], present: 1 });
+  } finally { f.close(); }
+});
+
+test("a thread Codex moved is restored from its longest copy, and a copy that differs is reported", async () => {
+  const f = fixture();
+  try {
+    const text = codex(1, "C:\\work"), relative = `sessions/2026/09/08/${f.rollout(1)}`, longer = text + line({ later: 1 });
+    f.write(`codex/PC-user/${relative}`, text, false); f.write(`codex/PC-user/archived_sessions/${f.rollout(1)}`, longer);
+    f.write(`codex/PC-user/sessions/2026/09/08/${f.rollout(2)}`, codex(2, "C:\\work")); f.write(`codex/PC-user/archived_sessions/${f.rollout(2)}`, codex(2, "C:\\other") + longer);
+    const [moved, forked, ...rest] = (await f.list()).conversations; expect(rest).toEqual([]);
+    expect(restoreConversation(moved!, f.options)).toMatchObject({ restored: true, divergent: [] });
+    expect(fs.readFileSync(path.join(f.codexHome, relative), "utf8")).toBe(longer); expect(fs.existsSync(path.join(f.codexHome, "archived_sessions"))).toBe(false);
+    expect(restoreConversation(forked!, f.options)).toMatchObject({ restored: true, divergent: [path.join(f.options.archiveRoot, `codex/PC-user/sessions/2026/09/08/${f.rollout(2)}`)] });
+  } finally { f.close(); }
+});
+
+test("nothing is restored through a linked project folder", async () => {
+  const f = fixture();
+  try {
+    f.write(`claude/PC/C--work/${id(7)}.jsonl`, claude("C:\\work")); f.write(`claude/PC/C--work/${id(7)}/subagents/agent-a.jsonl`, claude("C:\\work"));
+    const outside = path.join(f.root, "outside"), project = path.join(f.claudeHome, "projects", "C--work"); fs.mkdirSync(outside); fs.mkdirSync(path.dirname(project));
+    fs.symlinkSync(outside, project, "junction");
+    const [item] = (await f.list()).conversations;
+    expect(() => restoreConversation(item!, f.options)).toThrow("behind a linked folder"); expect(fs.readdirSync(outside)).toEqual([]);
+    fs.rmSync(project, { recursive: true }); fs.mkdirSync(path.join(project, id(7)), { recursive: true }); fs.symlinkSync(outside, path.join(project, id(7), "subagents"), "junction");
+    expect(() => restoreConversation(item!, f.options)).toThrow("behind a linked folder"); expect(fs.readdirSync(outside)).toEqual([]); expect(fs.existsSync(item!.target)).toBe(false);
   } finally { f.close(); }
 });
 
@@ -108,7 +140,7 @@ test("an existing file is never replaced, also one that appears while its restor
     f.write(`claude/PC/C--work/${id(7)}.jsonl`, claude("C:\\work"));
     const [item] = (await f.list()).conversations, link = fs.linkSync.bind(fs);
     const race = spyOn(fs, "linkSync").mockImplementation(((from, to) => { fs.writeFileSync(to, "newer"); link(from, to); }) as typeof fs.linkSync);
-    try { expect(restoreConversation(item!, f.options).files).toBe(0); } finally { race.mockRestore(); }
+    try { expect(restoreConversation(item!, f.options)).toMatchObject({ files: 0, restored: false }); } finally { race.mockRestore(); }
     expect(fs.readFileSync(item!.target, "utf8")).toBe("newer");
     expect(restoreConversation(item!, f.options).files).toBe(0); expect(fs.readFileSync(item!.target, "utf8")).toBe("newer");
     expect(fs.readdirSync(f.claudeHome)).toEqual(["projects"]);
@@ -127,6 +159,8 @@ test("a damaged or shortened archive copy is refused and leaves nothing in the p
     fs.writeFileSync(stored, altered); expect(() => restoreConversation(item!, f.options)).toThrow("no longer holds");
     const state = archivePublicationPaths(f.options.archiveRoot, stored, f.options).state, record = fs.readFileSync(state);
     fs.writeFileSync(stored, text); fs.writeFileSync(state, "{}"); expect(() => restoreConversation(item!, f.options)).toThrow("Invalid local archive publication state");
+    // Without the local checkpoint the archive's record of the plain copy decides.
+    fs.rmSync(state); fs.writeFileSync(stored, claude("C:\\work")); expect(() => restoreConversation(item!, f.options)).toThrow("no longer holds");
     fs.writeFileSync(state, record);
     fs.writeFileSync(stored, text + '{"partial":'); expect(() => restoreConversation(item!, f.options)).toThrow("incomplete");
     fs.rmSync(stored); fs.writeFileSync(`${stored}.zst`, Bun.zstdCompressSync(text).subarray(0, 60)); expect(() => restoreConversation(item!, f.options)).toThrow("Cannot decode");

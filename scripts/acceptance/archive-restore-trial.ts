@@ -28,7 +28,7 @@ let block = "";
 for (let hash = "seed"; block.length < 3 * 1024 * 1024; block += hash) hash = createHash("sha512").update(hash).digest("base64");
 const vendors = {
   codex: {
-    table: "events", original: path.join(HOME_DIR, ".codex", "sessions", "2026", "09", "08", `rollout-2026-09-08T10-00-00-${id}.jsonl.zst`),
+    table: "events", usage: "path,ts,model,response_id,in_tok,cached_in,cache_write,out_tok,reasoning_out", original: path.join(HOME_DIR, ".codex", "sessions", "2026", "09", "08", `rollout-2026-09-08T10-00-00-${id}.jsonl.zst`),
     archived: path.join(ARCHIVE_ROOT, "codex", `${MACHINE}-${LOGIN}`, "sessions", "2026", "09", "08", `rollout-2026-09-08T10-00-00-${id}.jsonl.zst`),
     history: line({ timestamp: "2026-09-08T10:00:00Z", type: "session_meta", payload: { id, originator: "Codex Desktop", cwd: project, source: "vscode" } })
       + line({ type: "turn_context", payload: { model: "m", service_tier: "default" } }),
@@ -37,7 +37,7 @@ const vendors = {
       response_id: call, usage: { input_tokens: 100, cached_input_tokens: 2, cache_write_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 1 } } }),
   },
   claude: {
-    table: "claude_events", original: path.join(HOME_DIR, ".claude", "projects", "C--work-atlas", `${id}.jsonl`),
+    table: "claude_events", usage: "path,ts,model,call_id,in_uncached,in_cache_read,in_cache_write,out_total,out_thinking", original: path.join(HOME_DIR, ".claude", "projects", "C--work-atlas", `${id}.jsonl`),
     archived: path.join(ARCHIVE_ROOT, "claude", MACHINE, "C--work-atlas", `${id}.jsonl.zst`),
     history: line({ type: "user", sessionId: id, cwd: project, timestamp: "2026-09-08T10:00:00Z", message: { content: "hello" } }),
     padding: line({ type: "attachment", image: block }) + line({ type: "attachment", image: block }),
@@ -56,6 +56,7 @@ for (const [vendor, kind] of Object.entries(vendors) as Array<[keyof typeof vend
     prepareStage: () => {}, refreshDerived: () => {} });
   let db = new Database(dbPath), coordinator = start(dbPath);
   const facts = () => db.query(`SELECT * FROM ${kind.table} ORDER BY rowid`).all();
+  const usage = () => db.query(`SELECT ${kind.usage} FROM ${kind.table} ORDER BY ts`).all();
   const run = async (files: string[] = []) => {
     const queue = new SyncFileQueue(ARCHIVE_ROOT);
     try { for (const file of files) queue.enqueue(file, vendor); } finally { queue.close(); }
@@ -93,7 +94,7 @@ for (const [vendor, kind] of Object.entries(vendors) as Array<[keyof typeof vend
 
     // Work continues in the restored conversation: only the new call is added.
     fs.appendFileSync(plain, kind.call("r2", "02")); await run([plain]);
-    const continued = facts(); assert.equal(continued.length, 2); assert.deepEqual(continued[0], accepted[0]);
+    const counted = usage(), continued = facts(); assert.equal(continued.length, 2); assert.deepEqual(continued[0], accepted[0]);
     coordinator.close(); db.close();
 
     const reference = createTestDatabase();
@@ -101,7 +102,7 @@ for (const [vendor, kind] of Object.entries(vendors) as Array<[keyof typeof vend
       const empty = new Database(reference.dbPath); ensureCodexSchema(empty); empty.close();
       db = new Database(reference.dbPath); coordinator = start(reference.dbPath);
       const rebuild = await coordinator.enter({ ...request, mode: "full", collection: "archive" }).completion;
-      assert.equal(rebuild.status, "success", JSON.stringify(rebuild.vendors)); assert.equal(facts().length, continued.length);
+      assert.equal(rebuild.status, "success", JSON.stringify(rebuild.vendors)); assert.deepEqual(usage(), counted, "a rebuild from the archive must give the same calls and tokens");
     } finally { coordinator.close(); db.close(); fs.rmSync(reference.directory, { recursive: true, force: true }); }
     db = new Database(dbPath); coordinator = start(dbPath);
     report[vendor] = { storedBefore, storedAfter, repackChanged: repacked.dataChanged, restoredChanged: restored.dataChanged,

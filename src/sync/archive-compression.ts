@@ -14,7 +14,8 @@ import { fileStamp, inspectJsonl } from "./jsonl-inspection";
 import { forgetOriginal } from "./archive-originals";
 import { withArchiveWriter } from "./archive-writers";
 import { SyncFileQueue } from "./file-queue";
-import { isOwnArchiveDestination } from "./mirror";
+import { archiveCopyRoots, isOwnArchiveDestination } from "./mirror";
+import { ARCHIVE_ROOT } from "../config/paths";
 import { localStateRoot } from "../config/local-identity";
 
 export const ARCHIVE_COMPRESSION_MIN_AGE_MS = 24 * 3600_000;
@@ -92,15 +93,27 @@ function writeSettled(options: ArchiveCompressionOptions, files: SettledFiles): 
   atomicLocalWrite(settledFile(options), JSON.stringify({ schema: 1, files }));
 }
 
+/** `<vendor>/<folder>` of an archive-relative path. */
+const folderKey = (relative: string) => relative.split(/[\\/]/).slice(0, 2).join("/").toLowerCase();
+/**
+ * Whether this computer writes the file. `PC-user` also begins the folders of a computer named `PC-user2`,
+ * so a folder named by a login must be one this computer copies into.
+ */
+function ownership(root: string): (file: string, relative: string) => boolean {
+  const copied = new Set(archiveCopyRoots().map(target => folderKey(path.relative(ARCHIVE_ROOT, target.destination))));
+  return (file, relative) => isOwnArchiveDestination(file, root) && (relative.startsWith("claude/") || copied.has(folderKey(relative)));
+}
+
 /** An inventory of names, sizes and packed headers; ordinary source sync does not start a compression job. */
 export function planArchiveCompression(options: ArchiveCompressionOptions, now = Date.now(), repackBytes = Infinity): ArchiveCompressionPlan {
   return inventory(options, now, repackBytes).plan;
 }
-function inventory(options: ArchiveCompressionOptions, now: number, repackBytes: number): { plan: ArchiveCompressionPlan; settled: SettledFiles } {
+function inventory(options: ArchiveCompressionOptions, now: number, repackBytes: number,
+  exclude?: ReadonlySet<string>): { plan: ArchiveCompressionPlan; settled: SettledFiles } {
   if (!Number.isFinite(now)) throw new Error("Invalid compression plan time");
   const root = path.resolve(options.archiveRoot), files: PlannedFile[] = [], cutoff = now - ARCHIVE_COMPRESSION_MIN_AGE_MS;
   const foreignCutoff = now - ARCHIVE_COMPRESSION_FOREIGN_AGE_MS, packed: Array<{ relative: string; bytes: number }> = [];
-  const archiveId = readArchiveIdentity(root);
+  const archiveId = readArchiveIdentity(root), isOwn = ownership(root);
   const walk = (directory: string) => {
     let entries: fs.Dirent[];
     try {
@@ -114,8 +127,8 @@ function inventory(options: ArchiveCompressionOptions, now: number, repackBytes:
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) { walk(file); continue; }
       const relative = path.relative(root, file).split(path.sep).join("/");
-      if (!entry.isFile() || !eligible(relative) || cloudSession(relative)) continue;
-      const own = isOwnArchiveDestination(file, root);
+      if (!entry.isFile() || !eligible(relative) || cloudSession(relative) || exclude?.has(relative)) continue;
+      const own = isOwn(file, relative);
       if (compressedArchiveSource(relative)) {
         // Two computers repacking one file would leave cloud conflict copies, so each repacks its own.
         const stat = own ? fs.statSync(file) : null;
@@ -132,15 +145,16 @@ function inventory(options: ArchiveCompressionOptions, now: number, repackBytes:
   };
   checkedRoot(root); for (const vendor of archiveCompressionVendors(options)) walk(path.join(root, vendor));
   const known = readSettled(options), settled: SettledFiles = {};
-  let remaining = repackBytes;
+  let remaining = repackBytes, repacks = 0;
   // Largest first: they hold nearly all the bytes a longer window saves.
   for (const { relative, bytes } of packed.sort((a, b) => b.bytes - a.bytes)) {
     const file = checkedFile(root, relative), stamp = fileStamp(file);
     if (!stamp) continue;
     if (known[relative] === stamp) { settled[relative] = stamp; continue; }
-    if (remaining <= 0) continue;
+    // A file larger than the whole share still gets its turn, alone.
+    if (repacks && bytes > remaining) continue;
     if (!packedWithShortWindow(file)) { settled[relative] = stamp; continue; }
-    files.push({ relative, stamp, bytes }); remaining -= bytes;
+    files.push({ relative, stamp, bytes }); remaining -= bytes; repacks++;
   }
   return { settled, plan: { schema: 1, archiveId, createdAt: new Date(now).toISOString(), cutoff, files,
     sourceBytes: files.reduce((sum, file) => sum + file.bytes, 0) } };
@@ -201,12 +215,8 @@ function readJob(options: ArchiveCompressionOptions, jobId: string) {
 }
 export function startArchiveCompression(options: ArchiveCompressionOptions,
   selection: { now?: number; exclude?: ReadonlySet<string>; repackBytes?: number } = {}): ArchiveCompressionJob {
-  const { plan, settled } = inventory(options, selection.now ?? Date.now(), selection.repackBytes ?? Infinity);
+  const { plan, settled } = inventory(options, selection.now ?? Date.now(), selection.repackBytes ?? Infinity, selection.exclude);
   writeSettled(options, settled);
-  if (selection.exclude?.size) {
-    plan.files = plan.files.filter(file => !selection.exclude!.has(file.relative));
-    plan.sourceBytes = plan.files.reduce((sum, file) => sum + file.bytes, 0);
-  }
   const jobId = randomUUID(), root = directory(options, jobId);
   const job: ArchiveCompressionJob = { schema: 1, jobId, archiveId: plan.archiveId, total: plan.files.length, cursor: 0,
     retries: [], compressed: 0, skipped: 0, sourceBytes: 0, compressedBytes: 0 };
@@ -225,13 +235,17 @@ export function archiveCompressionPendingFiles(options: ArchiveCompressionOption
   return [...job.retries.map(index => plan.files[index]!.relative), ...plan.files.slice(job.cursor).map(file => file.relative)];
 }
 
-function verifyCompressed(file: string, proof: Proof, options: ArchiveCompressionOptions): number {
+/** Stored size of a packed file that holds exactly the proven history, or null when it holds another one. */
+function provenSize(file: string, proof: Proof, options: ArchiveCompressionOptions): number | null {
   return withDecodedArchiveFiles([file], ([decoded]) => {
     const reading = inspectJsonl(decoded!, true);
-    if (reading.bytes !== proof.bytes || reading.publishableDigest !== proof.sha256)
-      throw new Error(`Compressed archive differs from its verified JSONL: ${file}`);
-    return fs.statSync(file).size;
+    return reading.bytes === proof.bytes && reading.publishableDigest === proof.sha256 ? fs.statSync(file).size : null;
   }, false, options);
+}
+function verifyCompressed(file: string, proof: Proof, options: ArchiveCompressionOptions): number {
+  const size = provenSize(file, proof, options);
+  if (size === null) throw new Error(`Compressed archive differs from its verified JSONL: ${file}`);
+  return size;
 }
 
 function encodeArchive(source: string, candidate: string): void {
@@ -254,8 +268,9 @@ function repackOne(options: ArchiveCompressionOptions, entry: PlannedFile, check
   };
   const plainSibling = fileStamp(archiveSourceIdentity(file)) !== null;
   if (stamp !== entry.stamp || plainSibling) {
-    // A stop between the replacement and its receipt leaves the verified candidate in place.
-    if (stamp && previous?.proof && !plainSibling && !packedWithShortWindow(file)) return finish(previous.proof);
+    // A stop between the replacement and its receipt leaves the verified candidate in place, unless newer history followed it.
+    if (stamp && previous?.proof && !plainSibling && !packedWithShortWindow(file)
+      && provenSize(file, previous.proof, options) !== null) return finish(previous.proof);
     return { status: "skipped", reason: "archive changed since the cold-file inventory" };
   }
   const workspace = createTemporaryWorkspace("archive-compression", options.databasePath ?? resolveDbPath(), options.env);
