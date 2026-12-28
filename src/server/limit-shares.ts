@@ -20,7 +20,7 @@ const validId = (id: unknown): id is string => typeof id === "string" && id.leng
 function validRule(r: PartialAccount) {
   return r && validId(r.provider) && validId(r.account) && (r.reference === null || validId(r.reference) && r.reference !== r.account);
 }
-function readSettings(root: string): LimitShareSettings {
+export function readLimitShareSettings(root = localStateRoot()): LimitShareSettings {
   const target = path.join(root, file);
   if (!fs.existsSync(target)) return { revision: "empty", rules: [] };
   const data = JSON.parse(fs.readFileSync(target, "utf8"));
@@ -159,14 +159,14 @@ export async function handleLimitShares(ctx: AppContext, req: Request, root = lo
   const error = (message: string, status = 400) => Response.json({ error: message }, { status });
   try {
     if (req.method === "GET") {
-      const query = new URL(req.url).searchParams, settings = readSettings(root);
+      const query = new URL(req.url).searchParams, settings = readLimitShareSettings(root);
       return Response.json(query.has("course") ? readLimitShareCourse(ctx, settings, query) : readLimitShares(ctx, settings));
     }
     if (req.method !== "POST") return error("Method not allowed", 405);
     const edit = await req.json().catch(() => null) as LimitShareEdit;
     if (!validRule(edit) || typeof edit.partial !== "boolean" || typeof edit.revision !== "string")
       return error("Invalid account or reference");
-    const stored = readSettings(root);
+    const stored = readLimitShareSettings(root);
     if (edit.revision !== stored.revision) return error("Ustawienia zmieniły się. Odśwież dane przed zapisem.", 409);
     const { provider, account, reference } = edit;
     const rules = stored.rules.filter(r => r.provider !== provider || r.account !== account);

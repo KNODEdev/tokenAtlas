@@ -13,7 +13,7 @@ import { ResponseCache, cacheKey, CLOCK_CACHEABLE_ROUTES, CACHEABLE_ROUTES } fro
 import { ratesWithoutAuthoritativeCodexPolicy, codexLedgerRequestStamp } from "./codex-ledger-request";
 import { vendorDiscoveryIdentity } from "./vendor-discovery";
 import { handleWindowEndOverrides } from "./window-end-overrides";
-import { handleLimitShares } from "./limit-shares";
+import { handleLimitShares, readLimitShares, readLimitShareSettings } from "./limit-shares";
 import { manualCapacityStamp, handleManualCapacity } from "./manual-capacity";
 import { CoalescedReads, cancelledRead } from "./coalesced-read";
 import { createDirectRead } from "./direct-read";
@@ -592,7 +592,8 @@ export function createFetchHandler(ctx: AppContext) {
         codexDiscovery: ctx.codexDiscovery, vendorDiscovery: ctx.vendorDiscovery,
         attributionBlocked: Boolean(ctx.homeConflict || ctx.eraErrors?.length),
       };
-      if (agentLimits) return handleAgentLimits(currentContext, req);
+      if (agentLimits) return handleAgentLimits(currentContext, req, onboarding && !onboarding.access.localHistory
+        ? null : now => readLimitShares(ctx, readLimitShareSettings(), now));
       const current = handleCurrentRequest(currentContext, req);
       if (current) return current;
     }

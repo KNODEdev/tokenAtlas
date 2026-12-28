@@ -32,18 +32,25 @@ Synthetic example with one account and one counter
   "accounts": [{
     "account_ref": "2159a578cb6d1bcdf61245e1",
     "provider": "codex",
-    "profiles": ["Codex Main"],
+    "profiles": ["Codex PAT"],
     "plan": "codex-pro-5x",
     "declaration_conflict": false,
     "clock_warning": false,
     "last_error_at": null,
     "limits_truncated": false,
     "limits": [{
-      "kind": "primary", "group": "codex", "scope": null,
+      "source": "provider_meter", "kind": "primary", "group": "codex", "scope": null,
       "window_minutes": 10080, "plan": "codex-pro-5x",
       "measured_at": "2026-10-12T10:00:00.000Z",
       "resets_at": "2026-10-17T15:00:00.000Z", "freshness": "fresh",
-      "used_percent": 28.5, "remaining_percent": 71.5,
+      "used_percent": 18, "remaining_percent": 82,
+      "own_estimated_percent": 12, "other_estimated_percent": 6,
+      "share": {
+        "status": "estimated", "reason": null,
+        "source": "published_local_traffic_and_reference",
+        "window_start": "2026-10-10T15:00:00.000Z",
+        "through": "2026-10-12T09:59:00.000Z"
+      },
       "used": null, "remaining": null, "allowance": null,
       "rate_limit_reached": null
     }]
@@ -78,6 +85,39 @@ Synthetic example with one account and one counter
   starts at the reported reset. `expired`, `conflict`, `clock-skew` and `unknown`
   suppress usage, allowance and limit-hit values. A reset does not prove a new quota.
 
+## Shared accounts
+
+Each value is in percentage points of the **full allowance** for that counter.
+The example has 18 points used, including an estimated 12 on this computer and
+6 elsewhere, with 82 remaining. Other usage can include your own work on another
+computer. The estimate cannot identify people. Never add the two estimates to
+`used_percent` or combine windows.
+
+The provider meter supplies usage and remaining capacity. For accounts marked
+partial in Settings, the same estimator as the dashboard compares priced local
+traffic across profiles with the configured reference. The account, plan,
+counter, window length, reset and used percentage must match the published
+sample. The shared reset tolerance is two minutes. Both observations must be
+fresh in the same open window. `share.through` is the sample time and can differ
+from `measured_at`. Only `share.status = estimated` supports a split.
+
+When `share.status = unavailable`, both estimates are null. Retain the meter's
+own freshness rules. For example, if the estimate exceeds an 18% reading, report
+18% used and 82% remaining with an unknown split. Never clamp the estimate.
+
+| Selected `share.reason` values | Interpretation |
+|---|---|
+| `not_configured`, `missing_reference`, `reference_mismatch` | No rule, no usable reference or a different plan or allowance regime |
+| `estimate_exceeds_reading` | The estimate cannot fit inside the reading, even if the difference might be rounding |
+| `no_priced_traffic`, `incomplete_pricing`, `partial_window` | No priced local usage, incomplete valuation or an unknown starting share |
+| `unsupported_counter`, `missing_counter`, `plan_mismatch`, `window_mismatch`, `reading_mismatch` | No unique comparable published sample |
+| `stale`, `expired`, `stale_sample`, `snapshot_not_ready` | A reading, paired sample or publication is no longer current |
+| `local_history_disabled`, `shares_unavailable` | Local history access is off or the optional share data could not be read |
+
+Unknown reasons also mean unavailable. Do not edit access, references or account
+settings to fill a missing value. The endpoint omits reference identities,
+machine names, traffic amounts and costs.
+
 ## Read path
 
 The same transaction as `/api/bootstrap` reads the published projection and indexed
@@ -85,6 +125,8 @@ subjects with the per-account limit of `/api/subscriptions/:id/current`. The usu
 background writer publishes changes. A configuration mismatch withholds measurements
 until publication. A restart changes anonymous references. Reads require no new
 storage, cache warm-up, credential scan, network call, history calculation or queued job.
+The share reader uses the same database snapshot and published capacity cycles
+as the dashboard, with the current local rules read once per request.
 
 Run `bun test ./src/server/current/agent-limits.test.ts` for the loopback HTTP check,
 access controls, freshness cases and indexed read timings on synthetic data.

@@ -28,6 +28,7 @@ export interface LocalSample {
   used: number;
   local: number | null;
   incomplete: boolean;
+  partial_start?: boolean;
 }
 export interface LocalCourse extends LocalSample {
   /** Recorded reading times and the cumulative priced portion for this computer. */
@@ -82,7 +83,8 @@ export function localSample(w: Window, scope: Pick<LimitShares, "machine" | "mac
   const value = priced.reduce((sum, s) => sum + (s.api_normalized ?? s.api_standard), 0);
   return { id: w.id, plan: planKey(w), start: w.cycle_start ?? w.start, end: w.cycle_end ?? w.reset, reset: w.reset,
     through: w.end, used: w.end_percent, local: priced.length && Number.isFinite(value) && value >= 0 ? value : null,
-    incomplete: sources.some(s => s.unpriced_events > 0) };
+    incomplete: sources.some(s => s.unpriced_events > 0),
+    ...(w.start_basis === "partial" || w.start_percent !== 0 || w.observed_pp !== w.end_percent ? { partial_start: true } : {}) };
 }
 
 export function estimateLimitShare(sample: LocalSample, references: readonly LimitReference[]) {
@@ -93,4 +95,16 @@ export function estimateLimitShare(sample: LocalSample, references: readonly Lim
   // Whole-percent counters can round down. Never clamp a contradictory estimate to the account reading.
   if (!Number.isFinite(percent) || percent > 100 || percent > sample.used + 1) return { reason: "conflict" } as const;
   return { reason: null, percent, reference, incomplete: sample.incomplete || reference.incomplete } as const;
+}
+
+/** The plan component of planKey, for matching a provider reading to a published sample. */
+export function samplePlan(sample: LocalSample): string | null {
+  return sample.plan ? JSON.parse(sample.plan)[0] : null;
+}
+
+/** A rounded meter may be below the estimate. Never invent a negative segment. */
+export function splitLimitShare(sample: LocalSample, estimate: ReturnType<typeof estimateLimitShare>) {
+  return estimate.reason === null && estimate.percent <= sample.used && sample.used <= 100
+    ? { mine: estimate.percent, other: sample.used - estimate.percent, unused: 100 - sample.used }
+    : null;
 }

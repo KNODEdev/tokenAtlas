@@ -17,13 +17,14 @@ export interface CurrentContext extends Pick<AppContext, "codexDiscovery" | "ven
   accounts: { subscriptions: SubscriptionDeclaration[]; sources: SourceDeclaration[] };
   attributionBlocked?: boolean;
 }
+export const measurementMaxAgeMinutes = (vendor: string) => vendor === "gemini" ? 90 : 15;
 /** Freshness belongs to the measurement, not the time its snapshot was published. */
 export function presentLimit(limit: StoredLimit, vendor: string, now: number): CurrentLimit {
   const { conflicting, ...data } = limit;
   const age = (now - Date.parse(limit.measured_at)) / 60_000;
   const expired = limit.resets_at != null && Date.parse(limit.resets_at) <= now;
   const freshness = conflicting ? "conflict" : age < -5 ? "clock-skew" : expired ? "expired"
-    : age > (vendor === "gemini" ? 90 : 15) ? "stale" : "fresh";
+    : age > measurementMaxAgeMinutes(vendor) ? "stale" : "fresh";
   const invalid = freshness === "expired" || freshness === "conflict" || freshness === "clock-skew";
   return {
     ...data, age_minutes: Math.max(0, Math.floor(age)), freshness,

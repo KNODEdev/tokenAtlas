@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import type { CodexComparisonWindow } from "../../shared/codex-accounting";
 import { isCodexWindowMinutes } from "../../shared/codex-counters";
-import { CURRENT_REFERENCE_MIN, estimateLimitShare, localSample, type LimitShares, type PartialAccount } from "../../shared/limit-shares";
+import { CURRENT_REFERENCE_MIN, estimateLimitShare, localSample, splitLimitShare, type LimitShares, type PartialAccount } from "../../shared/limit-shares";
 import { api, ApiError, refreshApiData } from "../lib/api";
 import { useI18n, type I18nValue } from "../lib/i18n";
 import { usePrivacy } from "../lib/privacy";
@@ -101,9 +101,9 @@ function shareView({ account, provider, minutes, counter, reset, start, cycle }:
     [t("API equivalent", "Wartość API"), money(sample.local!) + " / " + money(ref.full), date(sample.through)].join(" · "),
     estimate.incomplete && t("Only priced traffic is included.", "Tylko wyceniony ruch. Część wywołań nie ma ceny."),
   ].filter(Boolean).join("\n");
-  // A rounded meter can be slightly below the estimate. Keep the text, but never invent a negative segment.
-  const split = estimate.percent <= sample.used && sample.used <= 100 ? {
-    full: ref.full, mine: estimate.percent, other: sample.used - estimate.percent, unused: 100 - sample.used,
+  const parts = splitLimitShare(sample, estimate);
+  const split = parts ? {
+    full: ref.full, ...parts,
     reference: [name?.(rule.reference), (ref.points === 100 ? "" : ref.points + "% → ") + "100% ≈ " + money(ref.full) + " API-eq"].filter(Boolean).join(" · "),
   } : null;
   return { rule, meter, sample, text: label + " " + mine, title, split };

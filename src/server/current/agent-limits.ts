@@ -1,13 +1,18 @@
 import { createHmac, randomBytes } from "node:crypto";
 import catalog from "../../../plans-catalog.json";
 import { home, MACHINE } from "../../config/paths";
+import { withReadSnapshot } from "../../db/analysis";
+import { isCodexWindowMinutes } from "../../shared/codex-counters";
+import { estimateLimitShare, samplePlan, splitLimitShare, type LimitShares } from "../../shared/limit-shares";
 import { isFreePlan } from "../../shared/period-end";
 import { matchPlanAlias, type PlansCatalog } from "../../shared/plan-catalog";
 import type { CurrentLimit } from "../../web/lib/current-contract";
 import { normPath } from "../account-scope";
 import { railWindowHours } from "../claude-declared-windows";
+import { sameReset } from "../limit-window-segments";
+import { codexLimitCounter } from "../probe-limit-windows";
 import { usageProviderOf } from "../report-subscriptions";
-import { currentSnapshot, type CurrentContext } from "./http";
+import { currentSnapshot, measurementMaxAgeMinutes, type CurrentContext } from "./http";
 
 // Subscription IDs can be logins. References are comparable only within one server run.
 const referenceSalt = randomBytes(32);
@@ -68,7 +73,7 @@ function publicLimit(provider: string, limit: CurrentLimit) {
   const usable = freshness === "fresh" || freshness === "stale";
   const number = (value: number | null) => usable && Number.isFinite(value) ? value : null;
   return {
-    kind: kinds.has(limit.kind) ? limit.kind : "unknown",
+    source: "provider_meter", kind: kinds.has(limit.kind) ? limit.kind : "unknown",
     group: limit.group && groups.has(limit.group) ? limit.group : limit.group == null ? null : "unknown",
     scope: limit.scope && scopes.has(limit.scope) ? limit.scope : limit.scope == null ? null : "unknown",
     window_minutes: hours != null && hours > 0 ? limit.window_minutes ?? hours * 60 : null,
@@ -79,15 +84,79 @@ function publicLimit(provider: string, limit: CurrentLimit) {
   };
 }
 
-function agentSnapshot(ctx: CurrentContext, now: string) {
+type ReadShares = ((now: number) => LimitShares) | null;
+function publishedShares(load: ReadShares, now: number, ready: boolean) {
+  if (!ready) return "snapshot_not_ready";
+  if (!load) return "local_history_disabled";
+  try { return load(now); }
+  catch { return "shares_unavailable"; }
+}
+
+function shareFields(shares: ReturnType<typeof publishedShares>, provider: string, account: string,
+  limit: ReturnType<typeof publicLimit>, now: number) {
+  const unavailable = (reason: string) => ({
+    own_estimated_percent: null, other_estimated_percent: null,
+    share: { status: "unavailable", reason, source: null, window_start: null, through: null },
+  });
+  if (typeof shares === "string") return unavailable(shares);
+  const rules = shares.rules.filter(r => r.provider === provider && r.account === account);
+  if (!rules.length) return unavailable("not_configured");
+  if (rules.length !== 1) return unavailable("ambiguous_rule");
+  if (!rules[0]!.reference) return unavailable("missing_reference");
+  if (limit.freshness !== "fresh") return unavailable(limit.freshness);
+  const minutes = limit.window_minutes;
+  if (!minutes || !limit.resets_at || !limit.measured_at || limit.used_percent == null || limit.remaining_percent == null)
+    return unavailable("missing_reading");
+  if (limit.used_percent < 0 || limit.used_percent > 100 || Math.abs(limit.used_percent + limit.remaining_percent - 100) > 1e-8)
+    return unavailable("reading_mismatch");
+  if (limit.scope !== null || limit.kind === "unknown" || limit.group === "unknown"
+    || provider === "codex" && (limit.group !== "codex" || !isCodexWindowMinutes(minutes)))
+    return unavailable("unsupported_counter");
+  const counter = provider === "codex" && isCodexWindowMinutes(minutes)
+    ? codexLimitCounter(minutes) : JSON.stringify([limit.kind, limit.group ?? "", minutes]);
+  const meters = shares.meters.filter(m => m.provider === provider && m.account === account
+    && m.counter === counter && m.minutes === minutes);
+  if (meters.length !== 1) return unavailable("missing_counter");
+  const meter = meters[0]!;
+  const samples = meter.recent.filter(s => sameReset(s.reset, limit.resets_at) && Date.parse(s.start) <= now
+    && now < Date.parse(s.end) && now < Date.parse(s.reset));
+  if (samples.length !== 1) return unavailable("window_mismatch");
+  const sample = samples[0]!;
+  // Session and provider observations can reach the same meter at different times.
+  const start = Date.parse(sample.start), through = Date.parse(sample.through), measured = Date.parse(limit.measured_at);
+  if (!(start <= through && through <= now && start <= measured && measured <= now) || sample.used !== limit.used_percent)
+    return unavailable("reading_mismatch");
+  if (now - through > measurementMaxAgeMinutes(provider) * 60_000) return unavailable("stale_sample");
+  if (!limit.plan || publicPlan(provider, samplePlan(sample)) !== limit.plan) return unavailable("plan_mismatch");
+  const estimate = estimateLimitShare(sample, meter.references);
+  if (estimate.reason === "reference") return unavailable(meter.references.length ? "reference_mismatch" : "missing_reference");
+  if (estimate.reason === "traffic") return unavailable("no_priced_traffic");
+  if (estimate.reason === "conflict") return unavailable("estimate_exceeds_reading");
+  if (estimate.incomplete) return unavailable("incomplete_pricing");
+  if (sample.partial_start) return unavailable("partial_window");
+  const split = splitLimitShare(sample, estimate);
+  if (!split) return unavailable("estimate_exceeds_reading");
+  return {
+    own_estimated_percent: split.mine, other_estimated_percent: split.other,
+    share: { status: "estimated", reason: null, source: "published_local_traffic_and_reference",
+      window_start: instant(sample.start), through: instant(sample.through) },
+  };
+}
+
+function agentSnapshot(ctx: CurrentContext, now: string, load: ReadShares) {
   const snapshot = currentSnapshot(ctx, now, undefined, 32);
+  const at = Date.parse(now);
+  const shares = publishedShares(load, at, snapshot.status === "ready");
   const labels = profileLabels(ctx);
   return {
     schema_version: 1, as_of: now, generated_at: instant(snapshot.generated_at), status: snapshot.status,
     accounts: snapshot.data.subscriptions.map(sub => {
       const provider = usageProviderOf(sub.vendor) ?? "unknown";
       const key = JSON.stringify([sub.vendor, sub.id]);
-      const limits = sub.limits.map(limit => publicLimit(provider, limit));
+      const limits = sub.limits.map(raw => {
+        const limit = publicLimit(provider, raw);
+        return { ...limit, ...shareFields(shares, provider, sub.id, limit, at) };
+      });
       const latest = limits.filter(l => l.freshness === "fresh" && l.measured_at === limits[0]?.measured_at);
       const plans = new Set(latest.map(l => l.plan).filter(Boolean));
       return {
@@ -102,7 +171,7 @@ function agentSnapshot(ctx: CurrentContext, now: string) {
   };
 }
 
-export function handleAgentLimits(ctx: CurrentContext, req: Request): Response {
+export function handleAgentLimits(ctx: CurrentContext, req: Request, load: ReadShares): Response {
   const url = new URL(req.url);
   const origin = req.headers.get("origin");
   const site = req.headers.get("sec-fetch-site");
@@ -111,7 +180,8 @@ export function handleAgentLimits(ctx: CurrentContext, req: Request): Response {
   if (req.method !== "GET") return Response.json({ code: "get_only" }, { status: 405, headers: { Allow: "GET" } });
   if (url.search) return Response.json({ code: "unexpected_query" }, { status: 400 });
   try {
-    return Response.json(agentSnapshot(ctx, new Date().toISOString()), { headers: { "Cache-Control": "private, no-store" } });
+    const snapshot = withReadSnapshot(ctx.sqlite, () => agentSnapshot(ctx, new Date().toISOString(), load));
+    return Response.json(snapshot, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     // Database exceptions may include private paths or source data.
     return Response.json({ code: "snapshot_unavailable" }, { status: 503 });

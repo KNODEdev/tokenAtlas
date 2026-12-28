@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import fs from "node:fs";
 import path from "node:path";
+import { localStateRoot } from "../../config/local-identity";
 import { home, MACHINE } from "../../config/paths";
+import { CAPACITY_CYCLE_RESULTS_SQL } from "../../db/capacity-cycle-results";
+import { capacityCycleConfiguration, capacityCycleStateKey } from "../capacity-cycle-producer";
 import { readOnboarding, saveOnboarding } from "../../config/onboarding";
 import { Database } from "../../db/sqlite";
 import { createFetchHandler, type AppContext } from "../api";
@@ -12,6 +16,11 @@ import type { StoredLimit } from "./store";
 const route = "/api/ai/v1/limits";
 const connections: Database[] = [];
 afterEach(() => connections.splice(0).forEach(db => db.close(true)));
+let shareFile: string | undefined;
+afterEach(() => {
+  if (shareFile) fs.unlinkSync(shareFile);
+  shareFile = undefined;
+});
 
 function fixture(extra = 0) {
   const sqlite = new Database(":memory:");
@@ -62,6 +71,158 @@ function fixture(extra = 0) {
   const get = (url = route, init?: RequestInit) => handle(new Request("http://localhost" + url, init));
   return { sqlite, ctx, handle, get };
 }
+
+function sharedFixture(minutes = 10080) {
+  const f = fixture();
+  const { sqlite, ctx } = f;
+  const reference = "ref-private@example.test", account = "second";
+  const rule = { provider: "codex", account, reference };
+  const file = path.join(localStateRoot(), "limit-shares.json");
+  expect(path.dirname(file)).toBe(path.join(process.env.TOKENATLAS_TEST_ROOT!, "state"));
+  const settings = JSON.stringify({ schema: 1, revision: "private-revision", rules: [rule] });
+  fs.writeFileSync(file, settings, { flag: "wx" });
+  shareFile = file;
+  Object.assign(ctx, { plans: {}, plansCatalog: { provider_groups: [] }, cycles: {} });
+  sqlite.exec(CAPACITY_CYCLE_RESULTS_SQL);
+  sqlite.exec("CREATE TABLE limit_window_state(provider,account,scope,status); CREATE TABLE probe_source_tuples(machine)");
+  sqlite.query("INSERT INTO probe_source_tuples VALUES (?)").run(MACHINE);
+  const counter = JSON.stringify(["codex", "codex", minutes]);
+  const now = Date.now(), at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+  const start = at(minutes === 300 ? -100 : -8000), reset = at(minutes === 300 ? 200 : 2080), through = at(-2);
+  const limit = { kind: "primary", group: "codex", scope: null, plan: "prolite", window_minutes: minutes,
+    measured_at: through, resets_at: reset, used_percent: 18, remaining_percent: 82 };
+  const setReading = (patch: Partial<StoredLimit> = {}) => sqlite.query("UPDATE current_probe_subjects SET data=? WHERE subject=?")
+    .run(JSON.stringify({ limits: [{ ...limit, ...patch }] }), account);
+  setReading();
+  for (const id of [account, reference]) {
+    sqlite.query("INSERT INTO limit_window_state VALUES ('codex',?,?,'ready')").run(id, counter);
+    sqlite.query("INSERT INTO capacity_cycle_result_state VALUES (?,?)").run(capacityCycleStateKey("codex", id),
+      capacityCycleConfiguration(ctx, "codex", id, []));
+  }
+  function publish(id: string, value: number, unpriced = 0, plan = "prolite") {
+    const ref = id === reference, pp = ref ? 100 : 18;
+    const usage = { events: 3, unpriced_events: unpriced, api_normalized: value, api_standard: value * 2 };
+    const w = { id: "private-window", account: id, window_minutes: minutes, plan,
+      plan_detail: { status: "resolved", multiplier: plan === "prolite" ? 5 : 20 },
+      start: ref ? at(-9920 - minutes) : start, reset: ref ? at(-9920) : reset, end: ref ? at(-9921) : through,
+      start_percent: 0, end_percent: pp, observed_pp: pp, start_basis: "reset",
+      usage, sources: [{ ...usage, name: "codex/" + MACHINE + "-private-profile" }] };
+    sqlite.query(`INSERT OR REPLACE INTO capacity_cycle_results(provider,account,counter,window_id,start_ts,end_ts,window_minutes,dirty,body)
+      VALUES ('codex',?,?,?,?,?,?,0,?)`).run(id, counter, w.id, w.start, w.reset, minutes, JSON.stringify(w));
+  }
+  publish(account, 120);
+  publish(reference, 1000);
+  const pat = (body: { accounts: { profiles: string[]; limits: unknown[] }[] }) =>
+    body.accounts.find(a => a.profiles.includes("Codex PAT"))!.limits[0];
+  const read = async () => pat(await (await f.get()).json());
+  return { ...f, account, reference, settings, file, publish, pat, read, setReading, start, through, at };
+}
+
+test("shared account over loopback uses a single published snapshot and keeps settings and database untouched", async () => {
+  const { sqlite, handle, pat, start, through, settings, file } = sharedFixture();
+  sqlite.exec("PRAGMA query_only=ON");
+  const changes = () => sqlite.query("SELECT total_changes() n").get();
+  const before = changes(), modified = fs.statSync(file).mtimeMs;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handle });
+  try {
+    const url = new URL(route, server.url);
+    expect(url.port).not.toBe("7331");
+    const elapsed: number[] = [];
+    for (let i = 0; i < 21; i++) {
+      const beforeGet = performance.now();
+      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(3000) });
+      expect(response.status).toBe(200);
+      const raw = await response.text();
+      if (i) elapsed.push(performance.now() - beforeGet);
+      expect(raw).not.toMatch(/private|@|\.codex|api_normalized|api_standard|machine|second|\.json/i);
+      expect(pat(JSON.parse(raw))).toMatchObject({
+        source: "provider_meter", kind: "primary", group: "codex", window_minutes: 10080, used_percent: 18, remaining_percent: 82,
+        own_estimated_percent: 12, other_estimated_percent: 6,
+        share: { status: "estimated", reason: null, source: "published_local_traffic_and_reference", window_start: start, through },
+      });
+    }
+    expect(changes()).toEqual(before);
+    expect(fs.readFileSync(file, "utf8")).toBe(settings);
+    expect(fs.statSync(file).mtimeMs).toBe(modified);
+    elapsed.sort((a, b) => a - b);
+    console.info("agent share smoke", url.origin, "GET x21 200, own 12 / other 6 / remaining 82, no writes, warm median / p95 ms",
+      elapsed[9]!.toFixed(2), elapsed[18]!.toFixed(2));
+  } finally { await server.stop(true); }
+});
+
+test("a five-hour meter needs its own reference and respects disabled history access", async () => {
+  const { ctx, read, file, account } = sharedFixture(300);
+  expect(await read()).toMatchObject({ window_minutes: 300, own_estimated_percent: 12, other_estimated_percent: 6 });
+  fs.writeFileSync(file, JSON.stringify({ schema: 1, revision: "fixture", rules: [{ account, provider: "codex", reference: null }] }));
+  expect(await read()).toMatchObject({ share: { reason: "missing_reference" }, remaining_percent: 82 });
+  ctx.dbPath = path.join(process.env.TOKENATLAS_TEST_ROOT!, "share-access", "fixture.sqlite");
+  const state = readOnboarding(ctx.dbPath);
+  state.required = false;
+  state.confirmedAt = new Date().toISOString();
+  state.access.accountLimits = true;
+  saveOnboarding(ctx.dbPath, state);
+  expect(await read()).toMatchObject({ share: { reason: "local_history_disabled" }, own_estimated_percent: null, remaining_percent: 82 });
+});
+
+test("shares never clamp conflicts, mix plans or attribute unpriced traffic to other users", async () => {
+  const { publish, account, reference, read, sqlite } = sharedFixture();
+  const unavailable = async (reason: string) => expect(await read()).toMatchObject({
+    own_estimated_percent: null, other_estimated_percent: null, used_percent: 18, remaining_percent: 82,
+    share: { status: "unavailable", reason },
+  });
+  for (const amount of [220, 185]) {
+    publish(account, amount);
+    await unavailable("estimate_exceeds_reading");
+  }
+  publish(account, 120, 1);
+  await unavailable("incomplete_pricing");
+  publish(account, 120, 3);
+  await unavailable("no_priced_traffic");
+  publish(account, 120);
+  publish(reference, 1000, 1);
+  await unavailable("incomplete_pricing");
+  publish(reference, 1000, 0, "pro");
+  await unavailable("reference_mismatch");
+  sqlite.query("UPDATE capacity_cycle_results SET dirty=1 WHERE account=?").run(reference);
+  await unavailable("missing_reference");
+});
+
+test("only the same fresh, open, unscoped meter reading can receive a share", async () => {
+  const { setReading, at, read, sqlite, file } = sharedFixture();
+  const check = async (change: Partial<StoredLimit>, reason: string) => {
+    setReading(change);
+    expect(await read()).toMatchObject({ own_estimated_percent: null, other_estimated_percent: null, share: { reason } });
+  };
+  await check({ window_minutes: 300 }, "missing_counter");
+  await check({ scope: "Fable" }, "unsupported_counter");
+  await check({ group: "codex_bengalfox" }, "unsupported_counter");
+  await check({ plan: "pro" }, "plan_mismatch");
+  await check({ resets_at: at(65) }, "window_mismatch");
+  setReading({ measured_at: at(-3), resets_at: at(2081) });
+  expect(await read()).toMatchObject({ own_estimated_percent: 12, other_estimated_percent: 6 });
+  await check({ used_percent: 19, remaining_percent: 81 }, "reading_mismatch");
+  await check({ remaining_percent: 78 }, "reading_mismatch");
+  await check({ measured_at: at(-25) }, "stale");
+  await check({ resets_at: at(-1) }, "expired");
+  expect(await read()).toMatchObject({ remaining_percent: null });
+  fs.writeFileSync(file, "broken private settings");
+  await check({}, "shares_unavailable");
+  expect(await read()).toMatchObject({ used_percent: 18, remaining_percent: 82 });
+  sqlite.exec("UPDATE current_projection_state SET probe_revision=2");
+  await check({}, "snapshot_not_ready");
+});
+
+test("a stale or partial paired sample cannot assign unobserved consumption to others", async () => {
+  const { sqlite, read, account, at } = sharedFixture();
+  const update = (patch: object) => sqlite.query("UPDATE capacity_cycle_results SET body=json_patch(body,?) WHERE account=?")
+    .run(JSON.stringify(patch), account);
+  update({ end: at(-20) });
+  expect(await read()).toMatchObject({ own_estimated_percent: null, other_estimated_percent: null, share: { reason: "stale_sample" } });
+  update({ end: at(-1), start_basis: "partial", start_percent: 4, observed_pp: 14 });
+  expect(await read()).toMatchObject({ own_estimated_percent: null, other_estimated_percent: null, share: { reason: "partial_window" } });
+  update({ cycle_start: at(-1.5) });
+  expect(await read()).toMatchObject({ share: { reason: "reading_mismatch" } });
+});
 
 test("one loopback GET returns only public fields and all prepared counters, with no writes", async () => {
   const { sqlite, handle, get } = fixture();
