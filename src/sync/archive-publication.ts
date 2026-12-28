@@ -15,6 +15,8 @@ import { fileStamp, inspectJsonl, fileDigest, validateArchivedJsonl } from "./js
 export { fileDigest } from "./jsonl-inspection";
 import { originalUnchanged, readOriginalRecord, recordOriginal } from "./archive-originals";
 import { prefixMatches, archiveRepresentations, withArchiveDecodeCache, withDecodedArchiveFiles } from "../ingest/archive-codec";
+import { runNativeSync } from "../ingest/native-parse-sync";
+import { NativeParserError, parserUnavailable } from "../ingest/parse-pool";
 import { archiveCodecSource, archiveSourceIdentity, compressedArchiveSource } from "../shared/archive-codec-path";
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -266,7 +268,8 @@ function compareWithArchived(source: string, destination: string): {
  *
  * Accounted records are the contract: a rewrite may be adopted only when every
  * record this archive already accepted is still there, in order, and the file
- * did not shrink. A source that dropped accounted records - the same paginated
+ * did not shrink. Older rollouts have no usage records, and a count beside one
+ * dates its call, so every call the parser counts must be left as well. A source that dropped accounted records - the same paginated
  * rewrite does that when it stops materialising history inline - stays a
  * conflict for a person to decide, and the accepted archive stays authoritative.
  */
@@ -289,6 +292,43 @@ function accountedRecords(file: string, bytes: number): string[] | null {
   return records;
 }
 
+/** A call as the import counts it. `record` is its usage record's response id, null for a call known only from its token count. */
+interface CountedCall { ts: string; owner: unknown[]; counters: string; usage: string; write: string; record: string | null }
+/** The calls in the first `bytes` of a rollout and the thread it was forked from, or null when the parser rejects its content. */
+function countedCalls(file: string, bytes: number): { parent: string | null; calls: CountedCall[] } | null {
+  let prepared: ReturnType<typeof runNativeSync>;
+  // The parser decides what is a call: it skips repeated readings and pairs a count with its usage record.
+  try { prepared = runNativeSync("codex", { file, size: bytes }); }
+  catch (error) { if (error instanceof NativeParserError && !parserUnavailable(error)) return null; throw error; }
+  if (prepared.kind !== "ok") throw new Error(`Cannot read the calls of ${file}: ${prepared.message}`);
+  // Columns of an event row: ts, model (3), five counters (6-10), service tier (12), plan (17), billing (18), account (20),
+  // response id (21), record kind (23), cache-write (25) and usage quality (26). A call without a tier is a standard one.
+  const calls = prepared.parse.events.map(row => ({ ts: String(row[0]), owner: [row[3], row[12] ?? "default", row[17], row[18], row[20]], counters: JSON.stringify(row.slice(6, 11)),
+    record: row[23] === "token_count" ? null : String(row[21]), write: String(row[25]), usage: String(row[26]) }));
+  return { parent: prepared.parse.evidence.sessionHeaders[0]?.providerForkedFromId ?? null, calls };
+}
+
+/** Whether `call` of a rewrite is the accepted call `wanted`. Its time says which account and price apply, so it must be the same. */
+function sameCall(wanted: CountedCall, call: CountedCall): boolean {
+  return call.ts === wanted.ts && call.counters === wanted.counters
+    && (call.usage === wanted.usage || call.usage === "valid") && (call.write === wanted.write || call.write === "reported")
+    // What prices the call and says whose it is may become known, never change or get lost.
+    && wanted.owner.every((value, index) => value === null || value === "?" || value === "unknown" || call.owner[index] === value);
+}
+
+/**
+ * Whether a rewrite begins with exactly the accepted calls. The ledger finds the calls a forked thread replays from
+ * its parent by an unbroken run in both threads, without response ids in the fork, so neither may change.
+ */
+function keepsCountedCalls(acceptedFile: string, acceptedBytes: number, source: string, sourceBytes: number): boolean {
+  const accepted = countedCalls(acceptedFile, acceptedBytes), rewritten = accepted && countedCalls(source, sourceBytes);
+  if (!accepted || !rewritten || accepted.parent !== rewritten.parent) return false;
+  return accepted.calls.every((wanted, index) => {
+    const call = rewritten.calls[index];
+    return !!call && sameCall(wanted, call) && (call.record === wanted.record || wanted.record === null && accepted.parent === null);
+  });
+}
+
 /** Only the vendor whose format actually migrated; every other source keeps the strict rule. */
 function rewriteMayBeAdopted(archiveRoot: string, destination: string, source: string,
   sourceBytes: number, acceptedBytes: number, acceptedFile = destination): boolean {
@@ -300,11 +340,8 @@ function rewriteMayBeAdopted(archiveRoot: string, destination: string, source: s
   // itself is still kept beside the adopted one.
   if (!accepted || !rewritten) return false;
   let index = 0;
-  for (const record of rewritten) {
-    if (record === accepted[index]) index++;
-    if (index === accepted.length) return true;
-  }
-  return index === accepted.length;
+  for (const record of rewritten) if (record === accepted[index]) index++;
+  return index === accepted.length && keepsCountedCalls(acceptedFile, acceptedBytes, source, sourceBytes);
 }
 
 /** The reading being replaced stays in the archive as the original it was. */
