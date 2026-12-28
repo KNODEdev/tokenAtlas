@@ -301,18 +301,17 @@ describe("provider log rewritten in place", () => {
   type Call = { at: string; input: number };
   const counters = (input: number) => ({ input_tokens: input, cached_input_tokens: 2, output_tokens: 3, reasoning_output_tokens: 1 });
   const olderCalls: Call[] = [{ at: "10:01", input: 10 }, { at: "10:02", input: 20 }, { at: "10:03", input: 30 }];
-  const stamp = (at: string, secondsEarlier = 0) => new Date(Date.parse(`2026-08-02T${at}:00.000Z`) - secondsEarlier * 1000).toISOString();
+  const stamp = (at: string) => `2026-08-02T${at}:00.000Z`;
   function rollout(calls: Call[], options: { rewritten?: boolean; repeat?: boolean; response?: boolean } = {}): string {
     let ordinal = 0, total = 0;
-    const row = (at: string, value: object, secondsEarlier = 0) => record({ timestamp: stamp(at, secondsEarlier), ...(options.rewritten ? { ordinal: ordinal++ } : {}), ...value });
+    const row = (at: string, value: object) => record({ timestamp: stamp(at), ...(options.rewritten ? { ordinal: ordinal++ } : {}), ...value });
     // The rewritten history is longer although it holds the same calls.
     return row("10:00", { type: "session_meta", payload: { id: "older", history_mode: options.rewritten ? "paginated" : "legacy",
       ...(options.rewritten ? { note: "x".repeat(2000) } : {}) } }) + calls.map(({ at, input }) => {
       total += input;
       const count = () => row(at, { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: counters(input),
         total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
-      // The response ends before its tools run and the count is written.
-      if (options.response) return row(at, { type: "token_usage_record", payload: { response_id: `r${input}`, usage: counters(input) } }, 30);
+      if (options.response) return row(at, { type: "token_usage_record", payload: { response_id: `r${input}`, usage: counters(input) } });
       return options.repeat ? count() + count() : count();
     }).join("");
   }
@@ -353,13 +352,14 @@ describe("provider log rewritten in place", () => {
     const usage = { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, total_tokens: 13 };
     const meta = (note = "") => record({ timestamp: stamp("10:00"), type: "session_meta", payload: { id: "older", note } });
     const model = (name = "m") => record({ timestamp: stamp("10:00"), type: "turn_context", payload: { model: name } });
-    const response = (at: string, id: string) => record({ timestamp: stamp(at, 30), type: "token_usage_record", payload: { response_id: id, usage } });
+    const response = (at: string, id: string) => record({ timestamp: stamp(at), type: "token_usage_record", payload: { response_id: id, usage } });
     const count = (at: string | null, total: number, last: object = usage) => record({ ...(at ? { timestamp: stamp(at) } : {}), type: "event_msg",
       payload: { type: "token_count", info: { last_token_usage: last, total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
     const settled = (at: string, total: number, limits: object = { plan_type: "plus", primary: { window_minutes: 300, used_percent: 12 } }) => record({ timestamp: stamp(at),
       type: "event_msg", payload: { type: "token_count", rate_limits: limits, info: { last_token_usage: usage, total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
     const tier = (name: string) => record({ timestamp: stamp("10:00"), type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { model: "m", service_tier: name } } });
-    const longer = "x".repeat(4000), first = response("10:01", "r1"), second = count("10:02", 20);
+    // The usage record is written when the response ends, its count after the tools ran.
+    const longer = "x".repeat(4000), first = response("10:00", "r1"), second = count("10:02", 20);
     // Two calls with equal counters: the first has a usage record and a count, the second only a count.
     const accepted = meta() + model() + first + count("10:01", 10) + second;
     const outcome = (before: string, after: string) => {
@@ -378,7 +378,12 @@ describe("provider log rewritten in place", () => {
     // The service tier sets the price, the plan and its billing the account that paid.
     expect(outcome(meta() + model() + tier("priority") + count("10:01", 10), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
     expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + tier("default") + count("10:01", 10))).toEqual(adopted);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + tier("priority") + count("10:01", 10))).toEqual(refused);
     expect(outcome(meta() + model() + settled("10:01", 10), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + settled("10:01", 10))).toEqual(adopted);
+    expect(outcome(meta() + model() + settled("10:01", 10), meta(longer) + model() + settled("10:01", 10, { plan_type: "plus", credits: { has_credits: true } }))).toEqual(refused);
+    const [mine, other] = ["a", "b"].map(account_id => settled("10:01", 10, { plan_type: "plus", account_id, primary: { window_minutes: 300, used_percent: 12 } }));
+    expect(outcome(meta() + model() + mine, meta(longer) + model() + other)).toEqual(refused);
     expect(outcome(meta() + model() + settled("10:01", 10, { plan_type: "self_serve_business_usage_based" }), meta(longer) + model() + settled("10:01", 10))).toEqual(refused);
     // The parser rejects this record, so nothing proves that the calls are left.
     expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + second
@@ -386,10 +391,10 @@ describe("provider log rewritten in place", () => {
     expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + second + count("10:03", 30))).toEqual(adopted);
     // Without the first count the parser takes the second one for it and counts a single call.
     expect(outcome(accepted, meta(longer) + model() + first + second)).toEqual(refused);
-    // A count left out or added beside the usage record of its call changes neither the call nor its counters.
-    expect(outcome(meta() + model() + first + count("10:01", 10), meta(longer) + model() + first)).toEqual(adopted);
-    expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10))).toEqual(adopted);
-    expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10).replace(stamp("10:01"), "invalid"))).toEqual(refused);
+    // A count left out or added beside a usage record moves its call in time, maybe to another account or price.
+    expect(outcome(meta() + model() + first + count("10:01", 10), meta(longer) + model() + first)).toEqual(refused);
+    expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + response("10:01", "r1") + count("10:01", 10))).toEqual(adopted);
     const untimed = meta() + model() + count(null, 10) + count(null, 20);
     expect(outcome(untimed, meta(longer) + model() + count(null, 10))).toEqual(refused);
     expect(outcome(untimed, meta(longer) + model() + count(null, 10) + count(null, 20))).toEqual(adopted);
