@@ -293,7 +293,7 @@ function accountedRecords(file: string, bytes: number): string[] | null {
 }
 
 /** A call as the import counts it. `record` is its usage record's response id, null for a call known only from its token count. */
-interface CountedCall { ts: string; model: string; counters: string; usage: string; write: string; record: string | null; counted: boolean }
+interface CountedCall { ts: string; owner: unknown[]; counters: string; usage: string; write: string; record: string | null; counted: boolean }
 /** The calls in the first `bytes` of a rollout, or null when the parser rejects its content. */
 function countedCalls(file: string, bytes: number): CountedCall[] | null {
   let prepared: ReturnType<typeof runNativeSync>;
@@ -301,20 +301,23 @@ function countedCalls(file: string, bytes: number): CountedCall[] | null {
   try { prepared = runNativeSync("codex", { file, size: bytes }); }
   catch (error) { if (error instanceof NativeParserError && !parserUnavailable(error)) return null; throw error; }
   if (prepared.kind !== "ok") throw new Error(`Cannot read the calls of ${file}: ${prepared.message}`);
-  // Columns of an event row: ts, model (3), five counters (6-10), response id (21), record kind (23), cache-write (25) and usage quality (26).
-  return prepared.parse.events.map(row => ({ ts: String(row[0]), model: String(row[3]), counters: JSON.stringify(row.slice(6, 11)),
+  // Columns of an event row: ts, model (3), five counters (6-10), service tier (12), plan (17), billing (18), account (20),
+  // response id (21), record kind (23), cache-write (25) and usage quality (26).
+  return prepared.parse.events.map(row => ({ ts: String(row[0]), owner: [3, 12, 17, 18, 20].map(column => row[column]), counters: JSON.stringify(row.slice(6, 11)),
     record: row[23] === "token_count" ? null : String(row[21]), counted: row[23] !== "token_usage_record", write: String(row[25]), usage: String(row[26]) }));
 }
 
 /** Whether `call` of a rewrite is the accepted call `wanted`; `previous` is the time of the accepted call before it. */
 function sameCall(wanted: CountedCall, call: CountedCall, previous: string): boolean {
   if (call.counters !== wanted.counters || wanted.record !== null && call.record !== wanted.record) return false;
-  if (wanted.model !== "?" && call.model !== wanted.model) return false;
+  // What prices the call and says whose it is may become known, never change or get lost.
+  if (wanted.owner.some((value, index) => value !== null && value !== "?" && value !== "unknown" && call.owner[index] !== value)) return false;
   if (call.usage !== wanted.usage && call.usage !== "valid" || call.write !== wanted.write && call.write !== "reported") return false;
   if (call.ts === wanted.ts) return true;
   // The usage record is written when the response ends, the count after its tools: with only one of them left,
-  // the same call has the earlier or the later time.
-  return wanted.counted ? !call.counted && call.ts < wanted.ts && call.ts > previous : call.counted && call.ts > wanted.ts;
+  // the same call has the earlier or the later time. An invalid time compares as neither.
+  const at = Date.parse(call.ts), known = Date.parse(wanted.ts);
+  return wanted.counted ? !call.counted && at < known && (!previous || at > Date.parse(previous)) : call.counted && at > known;
 }
 
 /** Whether a rewrite still has every accepted call, each as a call of its own and in order. */

@@ -20,6 +20,7 @@ export function runNativeSync(format: "codex", input: ParseFormats["codex"]["inp
   }
   const response = JSON.parse(result.stdout.subarray(4).toString("utf8")) as ParseResponse;
   if (response.id !== 1 || typeof response.ok !== "boolean") throw unavailable("Invalid native response");
+  if (!response.ok && response.code === "unsupported") throw unavailable("Native parser is outdated; rebuild it with _dev.bat");
   if (!response.ok) throw Object.assign(new NativeParserError(response.message), response.code ? { code: response.code } : {});
   return response.value as CodexFilePreparation;
 }

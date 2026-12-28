@@ -12,6 +12,7 @@ import {
 } from "./archive-publication";
 import { isRecoverableArchiveSource } from "./archive-source-path";
 import { SyncFileQueue, acceptedArchiveFingerprint } from "./file-queue";
+import { parserUnavailable } from "../ingest/parse-pool";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -355,6 +356,9 @@ describe("provider log rewritten in place", () => {
     const response = (at: string, id: string) => record({ timestamp: stamp(at, 30), type: "token_usage_record", payload: { response_id: id, usage } });
     const count = (at: string | null, total: number, last: object = usage) => record({ ...(at ? { timestamp: stamp(at) } : {}), type: "event_msg",
       payload: { type: "token_count", info: { last_token_usage: last, total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
+    const settled = (at: string, total: number, limits: object = { plan_type: "plus", primary: { window_minutes: 300, used_percent: 12 } }) => record({ timestamp: stamp(at),
+      type: "event_msg", payload: { type: "token_count", rate_limits: limits, info: { last_token_usage: usage, total_token_usage: { input_tokens: total, output_tokens: 3 } } } });
+    const tier = (name: string) => record({ timestamp: stamp("10:00"), type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { model: "m", service_tier: name } } });
     const longer = "x".repeat(4000), first = response("10:01", "r1"), second = count("10:02", 20);
     // Two calls with equal counters: the first has a usage record and a count, the second only a count.
     const accepted = meta() + model() + first + count("10:01", 10) + second;
@@ -368,6 +372,14 @@ describe("provider log rewritten in place", () => {
     expect(outcome(accepted, meta(longer) + model() + first + count("10:03", 10) + second)).toEqual(refused);
     expect(outcome(accepted, meta(longer) + model("other") + first + count("10:01", 10) + second)).toEqual(refused);
     expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + count("10:02", 20, { ...usage, total_tokens: 99 }))).toEqual(refused);
+    const written = { ...usage, cache_write_input_tokens: 0 };
+    expect(outcome(meta() + model() + count("10:01", 10, written), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + count("10:01", 10, written))).toEqual(adopted);
+    // The service tier sets the price, the plan and its billing the account that paid.
+    expect(outcome(meta() + model() + tier("priority") + count("10:01", 10), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + tier("default") + count("10:01", 10))).toEqual(adopted);
+    expect(outcome(meta() + model() + settled("10:01", 10), meta(longer) + model() + count("10:01", 10))).toEqual(refused);
+    expect(outcome(meta() + model() + settled("10:01", 10, { plan_type: "self_serve_business_usage_based" }), meta(longer) + model() + settled("10:01", 10))).toEqual(refused);
     // The parser rejects this record, so nothing proves that the calls are left.
     expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + second
       + record({ timestamp: stamp("10:04"), type: "event_msg", payload: { type: "token_count", info: "bad" } }))).toEqual(refused);
@@ -377,6 +389,7 @@ describe("provider log rewritten in place", () => {
     // A count left out or added beside the usage record of its call changes neither the call nor its counters.
     expect(outcome(meta() + model() + first + count("10:01", 10), meta(longer) + model() + first)).toEqual(adopted);
     expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10))).toEqual(adopted);
+    expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10).replace(stamp("10:01"), "invalid"))).toEqual(refused);
     const untimed = meta() + model() + count(null, 10) + count(null, 20);
     expect(outcome(untimed, meta(longer) + model() + count(null, 10))).toEqual(refused);
     expect(outcome(untimed, meta(longer) + model() + count(null, 10) + count(null, 20))).toEqual(adopted);
@@ -385,7 +398,9 @@ describe("provider log rewritten in place", () => {
   test("a missing parser postpones the decision instead of recording a conflict", () => {
     const f = olderFixture(false); f.write(rollout(olderCalls)); expect(f.publish()).toBe("copied"); f.write(rollout(olderCalls, { rewritten: true }));
     const exists = fs.existsSync.bind(fs), missing = spyOn(fs, "existsSync").mockImplementation(file => !/tokenatlas-parse(\.exe)?$/.test(String(file)) && exists(file));
-    try { expect(() => f.publish()).toThrow("Native parser is missing"); } finally { missing.mockRestore(); }
+    let postponed: unknown;
+    try { f.publish(); } catch (error) { postponed = error; } finally { missing.mockRestore(); }
+    expect(parserUnavailable(postponed)).toBe(true);
     expect(beside(f.destination, ".conflict-")).toEqual([]); expect(f.archived()).toBe(rollout(olderCalls)); expect(f.publish()).toBe("copied");
   });
 
