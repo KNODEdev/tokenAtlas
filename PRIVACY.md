@@ -1,8 +1,8 @@
 # Data and privacy
 
 tokenAtlas reads AI coding history and publishes calculated usage in a local
-desktop dashboard. Its archive can contain original conversation text, tool
-arguments, source snippets, paths and account metadata even when a chart shows
+desktop dashboard. Its archive can contain original conversation text, thread
+names, tool arguments, source snippets, paths and account metadata even when a chart shows
 only anonymous totals. The SQLite database, logs and exports can also identify
 accounts, machines and projects. They are private installation data.
 
