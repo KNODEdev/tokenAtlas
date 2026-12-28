@@ -294,8 +294,8 @@ function accountedRecords(file: string, bytes: number): string[] | null {
 
 /** A call as the import counts it. `record` is its usage record's response id, null for a call known only from its token count. */
 interface CountedCall { ts: string; owner: unknown[]; counters: string; usage: string; write: string; record: string | null }
-/** The calls in the first `bytes` of a rollout, or null when the parser rejects its content. */
-function countedCalls(file: string, bytes: number): CountedCall[] | null {
+/** The calls in the first `bytes` of a rollout and the thread it was forked from, or null when the parser rejects its content. */
+function countedCalls(file: string, bytes: number): { parent: string | null; calls: CountedCall[] } | null {
   let prepared: ReturnType<typeof runNativeSync>;
   // The parser decides what is a call: it skips repeated readings and pairs a count with its usage record.
   try { prepared = runNativeSync("codex", { file, size: bytes }); }
@@ -303,25 +303,30 @@ function countedCalls(file: string, bytes: number): CountedCall[] | null {
   if (prepared.kind !== "ok") throw new Error(`Cannot read the calls of ${file}: ${prepared.message}`);
   // Columns of an event row: ts, model (3), five counters (6-10), service tier (12), plan (17), billing (18), account (20),
   // response id (21), record kind (23), cache-write (25) and usage quality (26). A call without a tier is a standard one.
-  return prepared.parse.events.map(row => ({ ts: String(row[0]), owner: [row[3], row[12] ?? "default", row[17], row[18], row[20]], counters: JSON.stringify(row.slice(6, 11)),
+  const calls = prepared.parse.events.map(row => ({ ts: String(row[0]), owner: [row[3], row[12] ?? "default", row[17], row[18], row[20]], counters: JSON.stringify(row.slice(6, 11)),
     record: row[23] === "token_count" ? null : String(row[21]), write: String(row[25]), usage: String(row[26]) }));
+  return { parent: prepared.parse.evidence.sessionHeaders[0]?.providerForkedFromId ?? null, calls };
 }
 
 /** Whether `call` of a rewrite is the accepted call `wanted`. Its time says which account and price apply, so it must be the same. */
 function sameCall(wanted: CountedCall, call: CountedCall): boolean {
-  return call.ts === wanted.ts && call.counters === wanted.counters && (wanted.record === null || call.record === wanted.record)
+  return call.ts === wanted.ts && call.counters === wanted.counters
     && (call.usage === wanted.usage || call.usage === "valid") && (call.write === wanted.write || call.write === "reported")
     // What prices the call and says whose it is may become known, never change or get lost.
     && wanted.owner.every((value, index) => value === null || value === "?" || value === "unknown" || call.owner[index] === value);
 }
 
-/** Whether a rewrite still has every accepted call, each as a call of its own and in order. */
+/**
+ * Whether a rewrite begins with exactly the accepted calls. The ledger finds the calls a forked thread replays from
+ * its parent by an unbroken run in both threads, without response ids in the fork, so neither may change.
+ */
 function keepsCountedCalls(acceptedFile: string, acceptedBytes: number, source: string, sourceBytes: number): boolean {
   const accepted = countedCalls(acceptedFile, acceptedBytes), rewritten = accepted && countedCalls(source, sourceBytes);
-  if (!accepted || !rewritten) return false;
-  let index = 0;
-  for (const call of rewritten) if (index < accepted.length && sameCall(accepted[index]!, call)) index++;
-  return index === accepted.length;
+  if (!accepted || !rewritten || accepted.parent !== rewritten.parent) return false;
+  return accepted.calls.every((wanted, index) => {
+    const call = rewritten.calls[index];
+    return !!call && sameCall(wanted, call) && (call.record === wanted.record || wanted.record === null && accepted.parent === null);
+  });
 }
 
 /** Only the vendor whose format actually migrated; every other source keeps the strict rule. */

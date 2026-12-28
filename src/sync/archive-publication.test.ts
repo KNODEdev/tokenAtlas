@@ -395,6 +395,13 @@ describe("provider log rewritten in place", () => {
     expect(outcome(meta() + model() + first + count("10:01", 10), meta(longer) + model() + first)).toEqual(refused);
     expect(outcome(meta() + model() + first, meta(longer) + model() + first + count("10:01", 10))).toEqual(refused);
     expect(outcome(meta() + model() + count("10:01", 10), meta(longer) + model() + response("10:01", "r1") + count("10:01", 10))).toEqual(adopted);
+    // A call that appears between known ones breaks the run by which the ledger finds replayed calls.
+    expect(outcome(accepted, meta(longer) + model() + first + count("10:01", 10) + count("10:01", 15) + second)).toEqual(refused);
+    const fork = (parent?: string) => record({ timestamp: stamp("10:00"), type: "session_meta", payload: { id: "fork", note: parent ? longer : "", ...(parent === "none" ? {} : { forked_from_id: parent ?? "parent" }) } });
+    const replayed = model() + count("10:01", 10) + count("10:02", 20);
+    expect(outcome(fork() + replayed, fork("parent") + replayed + count("10:03", 30))).toEqual(adopted);
+    for (const lost of ["none", "another"]) expect(outcome(fork() + replayed, fork(lost) + replayed)).toEqual(refused);
+    expect(outcome(fork() + replayed, fork("parent") + model() + response("10:01", "r1") + count("10:01", 10) + count("10:02", 20))).toEqual(refused);
     const untimed = meta() + model() + count(null, 10) + count(null, 20);
     expect(outcome(untimed, meta(longer) + model() + count(null, 10))).toEqual(refused);
     expect(outcome(untimed, meta(longer) + model() + count(null, 10) + count(null, 20))).toEqual(adopted);
