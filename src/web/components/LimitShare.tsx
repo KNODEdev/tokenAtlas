@@ -91,7 +91,10 @@ function shareView({ account, provider, minutes, counter, reset, start, cycle }:
     : t("No comparable reference for this plan and counter.", "Brak zgodnego pomiaru dla tego planu i licznika.");
   if (!sample || !estimate || estimate.reason || !rule.reference)
     return { rule, meter, sample, text: label + " —", title: unavailable, split: null };
-  const mine = estimatedPercent(estimate.percent, locale);
+  // An estimate above the reading means practically all of it is mine. The tooltip keeps the raw figure.
+  const above = estimate.percent > sample.used;
+  const percent = above ? sample.used : estimate.percent;
+  const mine = estimatedPercent(percent, locale);
   const money = (n: number) => n.toLocaleString(locale, { style: "currency", currency: "USD" });
   const date = (iso: string) => new Date(iso).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
   const ref = estimate.reference;
@@ -99,11 +102,13 @@ function shareView({ account, provider, minutes, counter, reset, start, cycle }:
     t("Estimated share of the full limit used on this computer.", "Szacowany udział tego komputera w całym limicie."),
     [name?.(rule.reference), date(ref.from) + " → " + date(ref.through), ref.points + "%"].filter(Boolean).join(" · "),
     [t("API equivalent", "Wartość API"), money(sample.local!) + " / " + money(ref.full), date(sample.through)].join(" · "),
+    above && t("The reference gives {0}, above the account reading. The whole reading is shown.",
+      `Według wzorca wychodzi ${estimatedPercent(estimate.percent, locale)}, więcej niż odczyt konta. Pokazujemy cały odczyt.`, [estimatedPercent(estimate.percent, locale)]),
     estimate.incomplete && t("Only priced traffic is included.", "Tylko wyceniony ruch. Część wywołań nie ma ceny."),
   ].filter(Boolean).join("\n");
-  const parts = splitLimitShare(sample, estimate);
+  const parts = splitLimitShare(sample, { ...estimate, percent });
   const split = parts ? {
-    full: ref.full, ...parts,
+    full: ref.full, above, ...parts,
     reference: [name?.(rule.reference), (ref.points === 100 ? "" : ref.points + "% → ") + "100% ≈ " + money(ref.full) + " API-eq"].filter(Boolean).join(" · "),
   } : null;
   return { rule, meter, sample, text: label + " " + mine, title, split };
@@ -118,11 +123,12 @@ export type ShareView = NonNullable<ReturnType<typeof shareView>>;
 
 /** Match both publications before drawing a course against the selected reference. */
 export function useShareCourse(view: ShareView | null | undefined) {
-  const sample = view?.split && view.sample, meter = view?.meter;
+  // Above the reading, the converted course would contradict the capped share.
+  const sample = view?.split && !view.split.above ? view.sample : null, meter = view?.meter;
   const { data, error } = useAsync(signal => sample && meter
     ? api.limitShareCourse({ provider: meter.provider, account: meter.account, counter: meter.counter, course: sample.id }, signal)
     : Promise.resolve(null), [meter?.provider, meter?.account, meter?.counter, sample?.id, sample?.through, sample?.local], true);
-  if (error || !data || !sample || !view.split || data.id !== sample.id || data.plan !== sample.plan || data.start !== sample.start
+  if (error || !data || !sample || !view?.split || data.id !== sample.id || data.plan !== sample.plan || data.start !== sample.start
     || data.reset !== sample.reset || data.end !== sample.end || data.through !== sample.through
     || data.used !== sample.used || data.local !== sample.local) return [];
   const full = view.split.full;
