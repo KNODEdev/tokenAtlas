@@ -102,7 +102,6 @@ function shareFields(shares: ReturnType<typeof publishedShares>, provider: strin
   const rules = shares.rules.filter(r => r.provider === provider && r.account === account);
   if (!rules.length) return unavailable("not_configured");
   if (rules.length !== 1) return unavailable("ambiguous_rule");
-  if (!rules[0]!.reference) return unavailable("missing_reference");
   if (limit.freshness !== "fresh") return unavailable(limit.freshness);
   const minutes = limit.window_minutes;
   if (!minutes || !limit.resets_at || !limit.measured_at || limit.used_percent == null || limit.remaining_percent == null)
@@ -122,6 +121,7 @@ function shareFields(shares: ReturnType<typeof publishedShares>, provider: strin
     && now < Date.parse(s.end) && now < Date.parse(s.reset));
   if (samples.length !== 1) return unavailable("window_mismatch");
   const sample = samples[0]!;
+  if (!rules[0]!.reference && !sample.monitored_empty) return unavailable("missing_reference");
   // Session and provider observations can reach the same meter at different times.
   const start = Date.parse(sample.start), through = Date.parse(sample.through), measured = Date.parse(limit.measured_at);
   if (!(start <= through && through <= now && start <= measured && measured <= now) || sample.used !== limit.used_percent)
@@ -138,7 +138,7 @@ function shareFields(shares: ReturnType<typeof publishedShares>, provider: strin
   if (!split) return unavailable("estimate_exceeds_reading");
   return {
     own_estimated_percent: split.mine, other_estimated_percent: split.other,
-    share: { status: "estimated", reason: null, source: "published_local_traffic_and_reference",
+    share: { status: "estimated", reason: null, source: sample.monitored_empty ? "monitored_no_local_calls" : "published_local_traffic_and_reference",
       window_start: instant(sample.start), through: instant(sample.through) },
   };
 }

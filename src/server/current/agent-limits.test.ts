@@ -187,6 +187,22 @@ test("shares never clamp conflicts, mix plans or attribute unpriced traffic to o
   await unavailable("missing_reference");
 });
 
+test("the limits endpoint returns a monitored zero without inferring one from unpriced calls", async () => {
+  const { sqlite, account, read, start, through, publish } = sharedFixture();
+  sqlite.exec("CREATE TABLE account_periods (id INTEGER PRIMARY KEY,provider,source,from_ts,until_ts,account,origin,first_seen,last_seen,readings,evidence)");
+  sqlite.query("INSERT INTO account_periods VALUES (1,'codex',?,?,NULL,?,'observed',?,?,10,'probe')")
+    .run("codex/" + MACHINE + "-profile", start, account, start, through);
+  sqlite.query("UPDATE capacity_cycle_results SET body=json_patch(body,?) WHERE account=?").run(JSON.stringify({
+    first_probe: { ts: start, percent: 0 }, probes: 10, meter_sources: ["probe"], sources: [],
+    usage: { events: 0, unpriced_events: 0, api_normalized: 0, api_standard: 0 }, cycle_usage: { events: 0 },
+    unpaired_events: 0, evidence: { sources: [], declared_sources: [], excluded_events: { plan: 0, reset: 0, counter: 0 } },
+  }), account);
+  expect(await read()).toMatchObject({ own_estimated_percent: 0, other_estimated_percent: 18,
+    share: { source: "monitored_no_local_calls" } });
+  publish(account, 0, 3);
+  expect(await read()).toMatchObject({ own_estimated_percent: null, share: { reason: "no_priced_traffic" } });
+});
+
 test("only the same fresh, open, unscoped meter reading can receive a share", async () => {
   const { setReading, at, read, sqlite, file } = sharedFixture();
   const check = async (change: Partial<StoredLimit>, reason: string) => {

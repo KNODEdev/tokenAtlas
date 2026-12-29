@@ -5,10 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { CAPACITY_CYCLE_RESULTS_SQL } from "../db/capacity-cycle-results";
 import type { CodexComparisonWindow as Window, WindowUsage } from "../shared/codex-accounting";
-import { estimateLimitShare, limitReference, localSample, type LimitShareEdit } from "../shared/limit-shares";
+import { estimateLimitShare, limitReference, localSample, splitLimitShare, type LimitShareEdit } from "../shared/limit-shares";
 import type { AppContext } from "./app-context-types";
 import { capacityCycleConfiguration, capacityCycleStateKey } from "./capacity-cycle-producer";
 import { handleLimitShares, readLimitShareCourse, readLimitShares } from "./limit-shares";
+import { segmentationInputs, segmentReadings } from "./limit-window-segments";
+import { emptyWindowEvidence } from "./subscription-evidence";
 
 const now = Date.parse("2026-03-11T12:00:00Z");
 const counter = '["codex","codex",10080]';
@@ -47,7 +49,7 @@ function fixture() {
   }
   function put(w: Window, meter = counter) {
     db.query(`INSERT OR REPLACE INTO capacity_cycle_results(provider,account,counter,window_id,start_ts,end_ts,window_minutes,dirty,body)
-      VALUES ('codex',?,?,?,?,?,?,0,?)`).run(w.account, meter, w.id, w.start, w.reset, w.window_minutes!, JSON.stringify(w));
+      VALUES ('codex',?,?,?,?,?,?,0,?)`).run(w.account, meter, w.id, w.cycle_start ?? w.start, w.cycle_end ?? w.reset, w.window_minutes!, JSON.stringify(w));
   }
   put(first); put(target);
   const read = () => readLimitShares(ctx, settings, now, machine.machine).meters[0]!;
@@ -58,6 +60,108 @@ afterEach(() => {
   fs.rmSync(path.join(scope, "limit-shares.json"), { force: true });
 });
 afterAll(() => fs.rmdirSync(scope));
+
+const uncertainPromotion: Window["promotion"] = { status: "uncertain", factor: null, regime_ids: [], notes: [], sources: [] };
+
+function monitoredWindow(w: Window): Window {
+  const zero = { ...usage(0), events: 0, tokens: 0, input: 0, priced_tokens: 0 };
+  return { ...w, usage: zero, cycle_usage: zero, unpaired_events: 0, sources: [], evidence: emptyWindowEvidence(),
+    meter_sources: ["probe"], first_probe: { ts: new Date(Date.parse(w.start) + 60_000).toISOString(), percent: 6 } };
+}
+
+test("monitored empty windows split the meter without a reference, including older windows and late imports", () => {
+  const { ctx, put } = fixture();
+  db.exec(`CREATE TABLE account_periods (id INTEGER PRIMARY KEY,provider,source,from_ts,until_ts,account,origin,first_seen,last_seen,readings,evidence);
+    INSERT INTO account_periods VALUES (1,'codex','codex/desktop-team','2026-02-01',NULL,'part','observed',
+      '2026-02-01T10:00:00Z','2026-03-11T12:00:00Z',111,'probe');`);
+  const read = () => readLimitShares(ctx, { ...settings, rules: [{ ...rule, reference: null }] }, now, machine.machine).meters[0]!;
+  const past = monitoredWindow(cycle("part", -4, 12, 0));
+  put(past);
+  put(monitoredWindow(cycle("part", 3, 22, 0)));
+  put(monitoredWindow(target));
+  const meter = read();
+  expect(meter.references).toEqual([]);
+  expect(meter.recent.map(s => s.used)).toEqual([48, 22]);
+  const historical = localSample(past, machine, meter.monitoring);
+  for (const sample of [...meter.recent, historical]) {
+    expect(sample).toMatchObject({ local: 0, monitored_empty: true });
+    const estimate = estimateLimitShare(sample, []);
+    expect(splitLimitShare(sample, estimate)).toEqual({ mine: 0, other: sample.used, unused: 100 - sample.used });
+  }
+  db.exec("UPDATE capacity_cycle_results SET preparing=1 WHERE window_id='part10'");
+  expect(read().recent.map(s => s.used)).toEqual([22]);
+  put(target);
+  expect(read().recent[0]!.local).toBe(480);
+  expect(read().recent[0]!.monitored_empty).toBeUndefined();
+  db.exec("UPDATE account_periods SET last_seen='2026-03-04T10:00:00Z'");
+  expect(read().recent[1]!.local).toBeNull();
+  db.exec("UPDATE account_periods SET source='codex/desktop-pro-team'");
+  expect(read().monitoring).toEqual([]);
+});
+
+test("only known other machines count as other usage, never missing, unpriced or unpaired local data", () => {
+  const w = monitoredWindow(target);
+  const monitoring = [{ first: Date.parse(w.start), last: Date.parse(w.end) }];
+  const remote = { ...w, usage: usage(50), cycle_usage: usage(50), sources: [{ ...usage(50), name: "codex/desktop-pro-p" }] };
+  expect(localSample(remote, machine, monitoring).monitored_empty).toBe(true);
+  expect(localSample(w, machine).local).toBeNull();
+  const imports = { stored_runs: 1, inspected_runs: 1, unreadable_runs: 0, truncated: false, related_count: 1,
+    related: [{ id: "run", started: w.start, status: "failure", has_error: true, warnings: 0, relation: "run_time" as const }] };
+  for (const sample of [
+    { ...w, probes: 0 }, { ...w, meter_sources: [] }, { ...w, first_probe: undefined }, { ...w, evidence: undefined },
+    { ...w, start_basis: "partial" as const }, { ...w, cycle_usage: usage(10), unpaired_events: 1 },
+    { ...w, evidence: { ...emptyWindowEvidence(), imports } },
+    { ...w, evidence: { ...emptyWindowEvidence(), excluded_events: { counter: 0, plan: 1, reset: 0 } } },
+    { ...remote, sources: [] }, { ...remote, sources: [{ ...usage(50), name: "unknown" }] },
+    { ...remote, sources: [{ ...usage(0), name: "codex/desktop-team", unpriced_events: 1 }] },
+  ]) expect(localSample(sample, machine, monitoring).local).toBeNull();
+});
+
+test("an early reset preserves the previous paired share and starts the next one independently", () => {
+  const { put, read } = fixture();
+  const old = cycle("part", 10, 27, 280);
+  const nextReset = "2026-03-18T00:23:00.000Z";
+  const point = (time: string, percent: number, reset: string) => ({
+    ts: "2026-03-11T" + time + "Z", used_percent: percent, resets_at: reset, window_minutes: 10080, source: "session" as const,
+  });
+  const segments = segmentReadings("part", counter, segmentationInputs([
+    point("00:32:00", 27, old.reset), point("00:32:17", 0, nextReset),
+    point("00:32:18", 27, old.reset), point("00:32:26", 0, nextReset),
+  ]));
+  expect(segments).toHaveLength(2);
+  const previous = segments[0]!, next = segments[1]!;
+  expect(previous.cycle_end_basis).toBe("uncertain");
+  put({ ...old, cycle_end: previous.end, cycle_end_basis: previous.cycle_end_basis,
+    end: previous.lastInput.ts, promotion: uncertainPromotion, promotion_periods: [],
+    cycle_usage: usage(500), unpaired_events: 1 });
+  put({ ...cycle("part", 11, 18, 140), start: next.start, cycle_start: next.start, start_basis: "zero_reading",
+    cycle_end: next.reset, reset: next.reset });
+  const meter = read();
+  expect(meter.recent.map(s => s.used)).toEqual([18, 27]);
+  const [current, closed] = meter.recent;
+  expect(estimateLimitShare(current!, meter.references).percent).toBeCloseTo(14);
+  expect(closed).toMatchObject({ local: 280, through: previous.lastInput.ts, uncertain_end: true });
+  expect(estimateLimitShare(closed!, meter.references).percent).toBeCloseTo(28);
+  expect(read()).toEqual(meter);
+});
+
+test("uncertain ends only allow local traffic inside one measured plan and allowance", () => {
+  const w: Window = { ...first, cycle_end_basis: "uncertain", promotion: uncertainPromotion, promotion_periods: [] };
+  const ref = limitReference(first, now)!;
+  expect(limitReference(w, now)).toBeNull();
+  expect(localSample(w, machine).plan).toBe(ref.plan);
+  const boosted = localSample({ ...w, promotion_periods: [{ start: w.start, end: w.end, factor: 2 }] }, machine);
+  expect(estimateLimitShare(boosted, [ref]).reason).toBe("reference");
+  expect(boosted.plan).toBe(limitReference({ ...first, promotion: {
+    status: "configured", factor: 2, regime_ids: [], notes: [], sources: [],
+  } }, now)!.plan);
+  for (const patch of [
+    { cycle_end_basis: "capacity_change" }, { plan_detail: { status: "mixed" } }, { declared_plan_meter_mismatch: true },
+    { promotion: { status: "invalid" } }, { promotion: { status: "mixed" } }, { cycle_end: w.start },
+    { promotion_periods: [{ start: w.start, end: "2026-03-04T00:00:00Z", factor: 2 }] },
+  ]) expect(localSample({ ...w, ...patch } as Window, machine).plan).toBeNull();
+  expect(estimateLimitShare(localSample({ ...w, sources: [] }, machine), [ref]).reason).toBe("traffic");
+});
 
 test("the numerator is the normalized value of this computer across profiles, not the percentage of recorded traffic", () => {
   const w = { ...target, sources: [
@@ -139,6 +243,14 @@ test("an intervening unfinished cycle does not displace the most recent full ref
   put(cycle("ref", -4, 100, 800));
   put(cycle("ref", 3, 73, 600));
   put(cycle("ref", 10, 11, 150));
+  expect(read().references.map(r => r.full)).toEqual([800]);
+});
+
+test("a full but uncertain reference does not hide the last reliable one after a reset", () => {
+  const { put, read } = fixture();
+  put(cycle("ref", -4, 100, 800));
+  put({ ...first, cycle_end_basis: "uncertain", promotion: uncertainPromotion });
+  put(cycle("ref", 10, 2, 20));
   expect(read().references.map(r => r.full)).toEqual([800]);
 });
 

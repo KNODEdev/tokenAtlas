@@ -1,3 +1,8 @@
+/** Providers can report slightly different reset times for the same counter. */
+export const RESET_JOIN_MS = 120_000;
+export const sameReset = (left: string | null, right: string | null): boolean => left != null && right != null
+  && Math.abs(Date.parse(left) - Date.parse(right)) <= RESET_JOIN_MS;
+
 /** Disjoint half-open spans when this meter was selected; its scheduled reset does not move. */
 export interface WindowActivity {
   plan: string | null;
