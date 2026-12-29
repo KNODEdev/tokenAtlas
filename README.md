@@ -28,6 +28,22 @@ entry. Switching accounts keeps earlier usage with its recorded owner. A new
 login alone cannot identify earlier sessions. If two providers use the same
 account ID, a manual declaration resolves which provider to use.
 
+### Your share of a shared account
+
+In **Settings → Accounts**, select the shared account, enable **Partial account**,
+choose a **Reference account** from the same provider on the same plan, and
+select **Save**. Choose a reference whose entire usage you record.
+
+**Mine** estimates how much of the full limit this computer used across all
+profiles of the selected account. The setting applies to past windows and
+continues after each reset. If the reset time is uncertain, the estimate stops
+at the last matching meter reading. Hover over the estimate for details.
+If the meter was monitored and no calls were recorded on this computer,
+**Mine** shows **0%** and the full meter reading goes to **Other usage**.
+This split needs no reference. Missing monitoring evidence, uncertain call
+ownership or local calls without any prices leave a dash. Estimates can change
+as the reference meter updates.
+
 ### Account visibility
 
 Inactive accounts start collapsed. Expand a provider’s inactive group to see its
@@ -163,6 +179,9 @@ are migrated automatically; manual environment setup is not required.
 Do not expose the local API to a public network. Provider sessions and archives
 can contain conversation text and credentials; review [PRIVACY.md](PRIVACY.md)
 before connecting or sharing data. Back up private data before upgrades.
+
+Local agents can read [provider limits in one GET](docs/agent-limits.md) using
+`/api/ai/v1/limits` with existing account access. No provider request runs on demand.
 
 ## Local verification
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "../../db/sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { applyDrizzleMigrations } from "../../db/migrate";
@@ -18,8 +18,9 @@ import type { SubscriptionDeclaration } from "../../web/lib/current-contract";
 const connections: Database[] = [];
 afterEach(() => connections.splice(0).forEach(db => db.close(true)));
 const HOME = `C:/Users/${LOGIN}/.claude`;
-function linkProbe(db: Database) {
-  const row = db.query("SELECT * FROM probe_windows LIMIT 1").get() as Record<string, unknown>;
+function linkProbe(db: Database, id?: number) {
+  const row = (id == null ? db.query("SELECT * FROM probe_windows LIMIT 1").get()
+    : db.query("SELECT * FROM probe_windows WHERE id=?").get(id)) as Record<string, unknown>;
   const fact = createProbeCollection([{ ...row, raw_subject: null, login: LOGIN, source_home: HOME }])[0]!;
   db.transaction(() => { acceptProbeFact(db, fact); mapProbeLegacy(db, fact, Number(row.id), "fixture-linked"); }).immediate();
 }
@@ -64,8 +65,60 @@ function fixture(file = ":memory:") {
   } as unknown as AppContext;
   const fetch = createFetchHandler(ctx);
   const get = (url: string, headers?: HeadersInit) => fetch(new Request(`http://localhost${url}`, { headers }));
-  return { sqlite, ctx, subscriptions, get };
+  return { sqlite, ctx, subscriptions, get, handle: fetch };
 }
+
+test("agent limits loopback smoke reads published session and weekly values without polling", async () => {
+  const { ctx, sqlite, subscriptions, handle } = fixture();
+  const measured = new Date(Date.now() - 30_000).toISOString();
+  const reset = new Date(Date.now() + 120 * 60_000).toISOString();
+  const id = sqlite.query(`INSERT INTO probe_windows(provider,subject,ts,kind,used_percent,reported_percent_side,resets_at,machine,plan)
+    VALUES ('claude','old-captured-target',?,'session',0,'used',?,'PC-A','max-5x')`).run(measured, reset).lastInsertRowid;
+  linkProbe(sqlite, Number(id));
+  settle(sqlite, subscriptions);
+  sqlite.exec("ALTER TABLE probe_windows RENAME TO unavailable_probes; PRAGMA query_only=ON");
+  const changes = () => sqlite.query("SELECT total_changes() n").get();
+  const before = changes();
+  let probes = 0;
+  ctx.refreshLiveReadings = async () => { probes++; };
+  ctx.scanVendorProfiles = ctx.scanCodexProfiles = () => { probes++; return []; };
+  const client = globalThis.fetch.bind(globalThis);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handle });
+  const outbound = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network read"));
+  try {
+    const url = new URL("/api/ai/v1/limits", server.url);
+    expect(url.hostname).toBe("127.0.0.1");
+    expect(url.port).not.toBe("7331");
+    const read = async () => {
+      const response = await client(url, { redirect: "error", signal: AbortSignal.timeout(3000) });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("access-control-allow-origin")).toBeNull();
+      const text = await response.text();
+      expect(text).not.toMatch(/claude1|old-captured-target|PC-A|@|\.claude|Users|archive|\.jsonl/i);
+      return JSON.parse(text);
+    };
+    const body = await read();
+    expect(body).toMatchObject({ schema_version: 1, status: "ready" });
+    expect(body.accounts).toHaveLength(1);
+    const account = body.accounts[0];
+    expect(account.plan).toBe("claude-max-5x");
+    expect(account.limits).toHaveLength(2);
+    expect(account.limits[0]).toMatchObject({ window_minutes: 300, used_percent: 0, remaining_percent: 100,
+      measured_at: measured, resets_at: reset, freshness: "fresh" });
+    expect(account.limits[1]).toMatchObject({ window_minutes: 10080, used_percent: 42, remaining_percent: 58, freshness: "fresh" });
+    expect((await read()).accounts).toEqual(body.accounts);
+    expect((await client(url, { headers: { Origin: "https://foreign.test" } })).status).toBe(403);
+    expect((await client(url, { method: "POST", headers: { "Content-Type": "application/json" } })).status).toBe(405);
+    expect((await client(url + "?refresh=true")).status).toBe(400);
+    expect(probes).toBe(0);
+    expect(outbound).not.toHaveBeenCalled();
+    expect(changes()).toEqual(before);
+    console.info("agent smoke", url.origin, "GET x2 200, foreign 403, POST 405, refresh 400, no probes or writes");
+  } finally {
+    outbound.mockRestore();
+    await server.stop(true);
+  }
+});
 
 test("combined router serves current from its projection with probe rows unavailable, and history without writes", async () => {
   const f = fixture();
@@ -75,6 +128,9 @@ test("combined router serves current from its projection with probe rows unavail
   const bootstrap = await f.get("/api/bootstrap");
   expect(bootstrap.status).toBe(200);
   expect((await bootstrap.json()).data.subscriptions[0].limits[0].used_percent).toBe(42);
+  const agent = await f.get("/api/ai/v1/limits");
+  expect(agent.status).toBe(200);
+  expect((await agent.json()).accounts[0].limits[0]).toMatchObject({ used_percent: 42, remaining_percent: 58, freshness: "fresh" });
   f.sqlite.exec("ALTER TABLE probe_windows_hidden RENAME TO probe_windows");
   // Claude history joins its account from the account periods at read time to the prepared register.
   const history = await f.get("/api/era-timelines");

@@ -54,8 +54,8 @@ export function LimitShareChart({ windows, provider, counter }: {
             <span>{capacityPeriodLabel(cycle, locale)}</span>
             <span>{percent(cycle.end_percent)}</span>
             <span className="limit-share-plot">{split ? <ShareBar split={split} /> : "—"}</span>
-            <strong>{split ? estimatedPercent(split.mine, locale) : "—"}</strong>
-            <span>{split ? estimatedPercent(split.other, locale) : "—"}</span>
+            <strong>{split ? estimatedPercent(split.mine, locale, split.full === null) : "—"}</strong>
+            <span>{split ? estimatedPercent(split.other, locale, split.full === null) : "—"}</span>
             <span>{percent(100 - cycle.end_percent)}</span>
           </div>;
         })}

@@ -6,9 +6,12 @@ import { MACHINE } from "../config/paths";
 import { withReadSnapshot } from "../db/analysis";
 import { hasCapacityCycleResults } from "../db/capacity-cycle-results";
 import { limitWindowsReady } from "../db/limit-windows";
+import { ACCOUNT_PERIODS, loadPeriods } from "../db/period-store";
 import type { CodexComparisonWindow } from "../shared/codex-accounting";
 import { limitReference, localSample, localSource, type LocalCourse, type LimitShareEdit, type LimitShareSettings, type LimitShares, type PartialAccount } from "../shared/limit-shares";
 import type { AppContext } from "./app-context-types";
+import { buildAccountResolver } from "./account-resolver";
+import { normEraKey, normEraVendor } from "./eras";
 import { capacityCycleConfiguration, capacityCycleStateKey, capacityCycleSubjects, type CapacityCycleResultRow } from "./capacity-cycle-producer";
 import { readManualCapacity } from "./manual-capacity";
 import { knownMachines } from "./source-machines";
@@ -20,7 +23,7 @@ const validId = (id: unknown): id is string => typeof id === "string" && id.leng
 function validRule(r: PartialAccount) {
   return r && validId(r.provider) && validId(r.account) && (r.reference === null || validId(r.reference) && r.reference !== r.account);
 }
-function readSettings(root: string): LimitShareSettings {
+export function readLimitShareSettings(root = localStateRoot()): LimitShareSettings {
   const target = path.join(root, file);
   if (!fs.existsSync(target)) return { revision: "empty", rules: [] };
   const data = JSON.parse(fs.readFileSync(target, "utf8"));
@@ -56,37 +59,65 @@ function publishedWindows(ctx: AppContext, provider: string) {
   return { ready, read };
 }
 
-/** Reuse published samples only. No account reads or source imports on a card refresh. */
+/** Clip observed local logins to their effective ownership after historical corrections. */
+function localMonitoring(db: AppContext["sqlite"], scope: LimitShares) {
+  const periods = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_periods'").get()
+    ? loadPeriods(db, ACCOUNT_PERIODS) : [];
+  const resolver = buildAccountResolver(periods);
+  const local = periods.filter(p => p.origin === "observed" && p.readings > 0 && p.firstSeen && p.lastSeen
+    && localSource(p.subject, scope));
+  return (provider: string, account: string) => {
+    const ranges = resolver.plan(provider, account).ranges;
+    return local.filter(p => normEraVendor(p.provider) === provider && p.value.toLowerCase() === account)
+      .flatMap(p => ranges.filter(r => r.source === normEraKey(p.subject)).flatMap(r => {
+        const first = Math.max(r.from, Date.parse(p.firstSeen!));
+        const last = Math.min(r.until - 1, Date.parse(p.lastSeen!));
+        return first <= last ? [{ first, last }] : [];
+      }));
+  };
+}
+
+/** Reuse published samples and dated account periods. Never import sessions on a card refresh. */
 export function readLimitShares(ctx: AppContext, settings: LimitShareSettings, now = Date.now(), machine = MACHINE): LimitShares {
   const db = ctx.sqlite;
   const result: LimitShares = { ...settings, machine, machines: [], meters: [] };
   if (!settings.rules.length || !hasCapacityCycleResults(db)) return result;
   return withReadSnapshot(db, () => {
     result.machines = knownMachines(db);
+    const monitoringFor = localMonitoring(db, result);
     const at = new Date(now).toISOString();
     const counters = db.query("SELECT DISTINCT counter,window_minutes FROM capacity_cycle_results WHERE provider=? AND account=?");
     const select = `SELECT * FROM capacity_cycle_results WHERE provider=? AND account=? AND counter=?
       AND window_minutes=? AND window_id NOT LIKE 'manual:%'`;
     const recent = db.query(`${select} AND start_ts<=? ORDER BY end_ts DESC LIMIT 2`);
     const current = db.query(`${select} AND start_ts<=? AND end_ts>? ORDER BY end_ts DESC LIMIT 1`);
-    const lastFull = db.query(`${select} AND end_ts<=? AND json_extract(body,'$.observed_pp')=100
-      ORDER BY end_ts DESC LIMIT 1`);
+    const full = db.query(`${select} AND end_ts<=? AND json_extract(body,'$.observed_pp')=100
+      ORDER BY end_ts DESC`);
     for (const { provider, account, reference } of settings.rules) {
-      if (!reference || settings.rules.some(r => r.provider === provider && r.account === reference)) continue;
+      if (reference && settings.rules.some(r => r.provider === provider && r.account === reference)) continue;
       const { ready, read } = publishedWindows(ctx, provider);
-      if (!ready(account) || !ready(reference)) continue;
+      if (!ready(account)) continue;
+      const monitoring = monitoringFor(provider, account);
       for (const row of counters.all(provider, account) as { counter: string; window_minutes: number }[]) {
         const { counter, window_minutes: minutes } = row;
-        const windows = (id: string) => {
-          if (!limitWindowsReady(db, provider, id, counter)) return [];
-          const args = [provider, id, counter, minutes, at] as const;
-          const rows = (id === account ? recent.all(...args)
-            : [...current.all(...args, at), ...lastFull.all(...args)]) as CapacityCycleResultRow[];
-          return rows.flatMap(r => read(r) ?? []);
-        };
-        const references = windows(reference).flatMap(w => limitReference(w, now) ?? []);
-        const samples = windows(account).map(w => localSample(w, result));
-        result.meters.push({ provider, account, counter, minutes, references, recent: samples });
+        const samples = limitWindowsReady(db, provider, account, counter)
+          ? (recent.all(provider, account, counter, minutes, at) as CapacityCycleResultRow[]).flatMap(r => {
+            const w = read(r);
+            return w ? [localSample(w, result, monitoring)] : [];
+          }) : [];
+        const references = [];
+        if (reference && ready(reference) && limitWindowsReady(db, provider, reference, counter)) {
+          const args = [provider, reference, counter, minutes, at] as const;
+          // A reset can close a 100% window without a reliable boundary. Keep the last usable scale.
+          for (const rows of [current.iterate(...args, at), full.iterate(...args)]) {
+            for (const r of rows as Iterable<CapacityCycleResultRow>) {
+              const w = read(r);
+              const ref = w && limitReference(w, now);
+              if (ref) { references.push(ref); break; }
+            }
+          }
+        }
+        result.meters.push({ provider, account, counter, minutes, references, recent: samples, monitoring });
       }
     }
     return result;
@@ -159,14 +190,14 @@ export async function handleLimitShares(ctx: AppContext, req: Request, root = lo
   const error = (message: string, status = 400) => Response.json({ error: message }, { status });
   try {
     if (req.method === "GET") {
-      const query = new URL(req.url).searchParams, settings = readSettings(root);
+      const query = new URL(req.url).searchParams, settings = readLimitShareSettings(root);
       return Response.json(query.has("course") ? readLimitShareCourse(ctx, settings, query) : readLimitShares(ctx, settings));
     }
     if (req.method !== "POST") return error("Method not allowed", 405);
     const edit = await req.json().catch(() => null) as LimitShareEdit;
     if (!validRule(edit) || typeof edit.partial !== "boolean" || typeof edit.revision !== "string")
       return error("Invalid account or reference");
-    const stored = readSettings(root);
+    const stored = readLimitShareSettings(root);
     if (edit.revision !== stored.revision) return error("Ustawienia zmieniły się. Odśwież dane przed zapisem.", 409);
     const { provider, account, reference } = edit;
     const rules = stored.rules.filter(r => r.provider !== provider || r.account !== account);

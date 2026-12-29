@@ -1,13 +1,5 @@
-import type { WindowActivity } from "../shared/window-activity";
-
-/**
- * Two reset instants of one counter this close are the same window: the vendor reports one reset a second or
- * so apart from reading to reading. The segmenter joins readings into a window by it; every reader that asks
- * "the same reset" uses it.
- */
-export const RESET_JOIN_MS = 120_000;
-export const sameReset = (left: string | null, right: string | null): boolean => left != null && right != null
-  && Math.abs(Date.parse(left) - Date.parse(right)) <= RESET_JOIN_MS;
+import { RESET_JOIN_MS, type WindowActivity } from "../shared/window-activity";
+export { RESET_JOIN_MS, sameReset } from "../shared/window-activity";
 
 export interface ProbeLimitReading {
   ts: string;

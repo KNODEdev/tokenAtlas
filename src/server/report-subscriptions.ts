@@ -15,7 +15,7 @@ export function usageProviderOf(vendor?: string): string | null {
 /** Read-only additions to the report list. A discovered login never assigns past traffic to a source. */
 export function detectedSubscriptions(ctx: Context): SubscriptionAccount[] {
   const declarations = ctx.accounts?.subscriptions ?? [];
-  const declared = new Set(declarations.map(s => s.id?.toLowerCase()));
+  const declared = new Set(declarations.map(s => s.id?.trim().toLowerCase()));
   const candidates = new Map<string, SubscriptionAccount | null>();
   const add = (id: string, vendor: string) => {
     const key = id.trim().toLowerCase();
@@ -39,8 +39,8 @@ export function reportSubscriptions(ctx: AppContext): SubscriptionAccount[] {
 }
 
 export function providerOfSubscription(ctx: Context, account: string): string | null {
-  const id = account.toLowerCase();
-  const subscription = ctx.accounts?.subscriptions?.find(s => s.id?.toLowerCase() === id)
-    ?? detectedSubscriptions(ctx).find(s => s.id.toLowerCase() === id);
+  const id = account.trim().toLowerCase();
+  const subscription = ctx.accounts?.subscriptions?.find(s => s.id?.trim().toLowerCase() === id)
+    ?? detectedSubscriptions(ctx).find(s => s.id.trim().toLowerCase() === id);
   return subscription ? usageProviderOf(subscription.vendor) : null;
 }

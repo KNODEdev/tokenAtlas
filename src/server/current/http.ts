@@ -17,13 +17,14 @@ export interface CurrentContext extends Pick<AppContext, "codexDiscovery" | "ven
   accounts: { subscriptions: SubscriptionDeclaration[]; sources: SourceDeclaration[] };
   attributionBlocked?: boolean;
 }
+export const measurementMaxAgeMinutes = (vendor: string) => vendor === "gemini" ? 90 : 15;
 /** Freshness belongs to the measurement, not the time its snapshot was published. */
 export function presentLimit(limit: StoredLimit, vendor: string, now: number): CurrentLimit {
   const { conflicting, ...data } = limit;
   const age = (now - Date.parse(limit.measured_at)) / 60_000;
   const expired = limit.resets_at != null && Date.parse(limit.resets_at) <= now;
   const freshness = conflicting ? "conflict" : age < -5 ? "clock-skew" : expired ? "expired"
-    : age > (vendor === "gemini" ? 90 : 15) ? "stale" : "fresh";
+    : age > measurementMaxAgeMinutes(vendor) ? "stale" : "fresh";
   const invalid = freshness === "expired" || freshness === "conflict" || freshness === "clock-skew";
   return {
     ...data, age_minutes: Math.max(0, Math.floor(age)), freshness,
@@ -51,7 +52,9 @@ function activeBindings(ctx: CurrentContext, registry: CurrentIdentity[], now: n
       sources.has(range.source) && range.from <= now && now < range.until),
   }));
 }
-export function currentSnapshot(ctx: CurrentContext, now = new Date().toISOString(), id?: string): CurrentEnvelope<BootstrapData | CurrentSubscription> | null {
+export function currentSnapshot(ctx: CurrentContext, now?: string, id?: undefined, listLimit?: 2 | 32): CurrentEnvelope<BootstrapData>;
+export function currentSnapshot(ctx: CurrentContext, now: string | undefined, id: string | undefined): CurrentEnvelope<BootstrapData | CurrentSubscription> | null;
+export function currentSnapshot(ctx: CurrentContext, now = new Date().toISOString(), id?: string, listLimit: 2 | 32 = 2): CurrentEnvelope<BootstrapData | CurrentSubscription> | null {
   // A read transaction pins the published rows and the revision metadata together.
   // No DDL, probe queries, live polling or rebuilding is permitted in this path.
   return ctx.sqlite.transaction((): CurrentEnvelope<BootstrapData | CurrentSubscription> | null => {
@@ -80,7 +83,7 @@ export function currentSnapshot(ctx: CurrentContext, now = new Date().toISOStrin
       status: error ? "error" : !state?.generated_at ? "initializing" : updating ? "updating" : "ready",
       updating, error_code: error,
       data: selected ? row(selected, 32) : {
-        subscriptions: presented.map((identity) => row(identity, 2)), default_context: "all", configured: registry.length > 0,
+        subscriptions: presented.map((identity) => row(identity, listLimit)), default_context: "all", configured: registry.length > 0,
       },
     };
   }).deferred();
