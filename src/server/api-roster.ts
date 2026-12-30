@@ -388,7 +388,7 @@ function readRoster(ctx: AppContext, url: URL): Response {
         cycle_count: series.raw_cycle_count,
       });
     }
-    const latestTs = series.latest_ts || null;
+    const latestTs = series.latest_ts ?? live?.ts ?? null;
     const gaugeAgeHours = latestTs ? (nowMs - new Date(latestTs).getTime()) / 3_600_000 : null;
     accounts.push({
       live,
@@ -397,11 +397,11 @@ function readRoster(ctx: AppContext, url: URL): Response {
       vendor: sub.vendor || "codex",
       plan: null,
       label: planLabel(sub, ctx),
-      has_gauge: cycles.length > 0,
+      has_gauge: cycles.length > 0 || live != null || liveOther.some(row => row.limit_id === "codex"),
       basis: "gauge",
       note: sub.note || null,
       gauge_age_hours: gaugeAgeHours == null ? null : Math.round(gaugeAgeHours * 100) / 100,
-      empty_reason: seriesPreparing ? null : cycles.length === 0 ? series.note || "brak próbek gauge w indeksie" : null,
+      empty_reason: seriesPreparing || live || cycles.length ? null : series.note || "brak próbek gauge w indeksie",
       ...(seriesPreparing ? { preparing: true } : {}),
       cycles,
       // The conversion window of the card's credit balance; only an account with credit pools needs it.

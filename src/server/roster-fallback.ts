@@ -2,9 +2,8 @@
  * The account cards (`/api/roster`) while stored rows are being prepared. The roster is built in a direct-read
  * worker on every cache miss; an account whose window sums or probe index are not ready marks itself in
  * `preparing_accounts` instead of turning the whole roster into a preparation receipt. This keeper, on the HTTP
- * thread, remembers the last ready card of every account and answers with it, marked stale, while the account
- * is preparing; a roster that is preparing as a whole gets the last ready roster. Nothing is persisted: a
- * restart starts empty, and the first answers then show the other accounts with the preparing ones empty.
+ * thread, uses the last ready card only when no independent current meter is available. If the entire
+ * roster is preparing, it serves the previous response marked stale. Nothing is persisted.
  */
 
 /** An account of a roster answer that is still being prepared; `id` null: the vendor's cards as a whole (GLM). */
@@ -68,7 +67,7 @@ export function createRosterFallback(now: () => number = Date.now) {
       if (!row || row.preparing !== true) return row;
       // Current committed meters must survive preparation and a reset. An old ready
       // card can contain another window's spend, so do not merge its aggregates here.
-      if (row.claude_meters !== undefined) return row;
+      if (row.claude_meters !== undefined || (row.vendor === "codex" && row.has_gauge === true)) return row;
       const ready = cards.get(accountKey(row.vendor, row.id));
       if (!ready) return row;
       preparedAt = Math.min(preparedAt, ready.builtAt);

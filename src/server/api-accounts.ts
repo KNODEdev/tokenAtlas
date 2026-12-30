@@ -75,6 +75,8 @@ export function handleAccounts(ctx: AppContext): Response {
   const profiled = new Set([...(ctx.codexDiscovery?.accounts ?? []), ...(ctx.vendorDiscovery?.accounts ?? [])]
     .filter(account => account.profiles.length).map(account => account.id.toLowerCase()));
   const historical = detectedSubscriptions(ctx).filter(sub => !profiled.has(sub.id.toLowerCase()));
+  // An imported meter belongs to the account even with no local profile or session history.
+  const codexState = latestAccountState(ctx);
   const out: AccountEntry[] = [...(ctx.accounts.subscriptions || []), ...historical]
     .filter((sub) => normEraVendor(sub.vendor) !== "claude" || claudeAccountId(sub.id) !== null)
     .map((sub): AccountEntry => {
@@ -83,8 +85,6 @@ export function handleAccounts(ctx: AppContext): Response {
     const source = ctx.accounts.sources.find(row => declared.some(home => normPath(home) === normPath(row.home)));
     let ratelimitRows = 0;
     const event = ["codex", "openai"].includes(normEraVendor(sub.vendor)) ? sourceStats.codexEvents.get(sub.id.toLowerCase()) : undefined;
-    let windows: number[] = [];
-    let limitIds: string[] = [];
     const windowSet = new Set<number>();
     const limitIdSet = new Set<string>();
     for (const home of homes) {
@@ -95,18 +95,21 @@ export function handleAccounts(ctx: AppContext): Response {
         for (const limitId of rate.limitIds) limitIdSet.add(limitId);
       }
     }
-    windows = [...windowSet].sort((a, b) => b - a);
-    limitIds = [...limitIdSet].sort();
     const probeProvider = normEraVendor(sub.vendor);
-    const hasProviderGauge =
-      ["claude", "gemini", "glm", "grok"].includes(probeProvider)
-        ? hasQualifyingProbeWindow(ctx.sqlite, probeProvider, sub.id, probeColumns)
-        : false;
+    const meter = probeProvider === "codex" ? selectCodexPlanState(codexState, sub.id, 10080) : null;
+    for (const row of meter ? [meter.live, ...meter.other] : []) {
+      if (row?.limit_id !== "codex") continue;
+      if (row.window_minutes != null) windowSet.add(row.window_minutes);
+      limitIdSet.add(row.limit_id);
+    }
+    const hasProviderGauge = meter ? limitIdSet.has("codex")
+      : ["claude", "gemini", "glm", "grok"].includes(probeProvider) &&
+        hasQualifyingProbeWindow(ctx.sqlite, probeProvider, sub.id, probeColumns);
     return {
       id: sub.id,
       label: planLabel(sub, ctx),
       vendor: sub.vendor || null,
-      plan: null,
+      plan: meter?.live?.plan_type ?? null,
       login: source?.login || null,
       machine: source?.machine || null,
       note: sub.note || null,
@@ -114,8 +117,8 @@ export function handleAccounts(ctx: AppContext): Response {
       homes,
       ratelimit_rows: ratelimitRows,
       event_rows: event?.rows ?? 0,
-      windows,
-      limit_ids: limitIds,
+      windows: [...windowSet].sort((a, b) => b - a),
+      limit_ids: [...limitIdSet].sort(),
       first_event_ts: event?.firstTs ?? null,
       last_event_ts: event?.lastTs ?? null,
       has_gauge: ratelimitRows > 0 || hasProviderGauge,
@@ -167,7 +170,6 @@ export function handleAccounts(ctx: AppContext): Response {
         has_gauge:hasQualifyingProbeWindow(ctx.sqlite,account.vendor,account.id,probeColumns),has_events:history?.has_events ?? false});
     }
   }
-  const codexState = ctx.codexDiscovery ? latestAccountState(ctx) : [];
   for (const account of ctx.codexDiscovery?.accounts ?? []) {
     const state = selectCodexPlanState(codexState, account.id, 10080).live;
     const history = out.find(row => row.id === account.id);
